@@ -90,6 +90,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     func windowWillClose(_ notification: Notification) { axTimer?.invalidate() }
 
+    #if DEBUG
+    /// For snapshots: fill in and lay out without showing the window or activating the app.
+    func renderOffscreen() {
+        refresh()
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+    #endif
+
     private func refresh() {
         autoPaste.state = Settings.shared.autoPaste ? .on : .off
         plain.state = Settings.shared.plainByDefault ? .on : .off

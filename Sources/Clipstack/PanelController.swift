@@ -38,7 +38,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     /// One list: pinned items first (always visible), a hairline, then recent copies.
     private var rows: [ClipItem] = []
+    private let undoBtn = NSButton()
+    private var undoTimer: Timer?
     private var pinCount = 0
+    /// Many pins would push recent copies out of view: past this many, the rest fold into "+N".
+    static let collapsedPins = 5
+    private var pinsExpanded = false
+    private var hiddenPins: [ClipItem] = []
     /// Index of the first recent (unpinned) row.
     private var recentStart: Int { pinCount }
     private var scope: HistoryStore.Scope = .all
@@ -98,11 +104,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     func show() { show(takeFocus: true) }
 
-    /// takeFocus: false is only for debug snapshots, so they never steal your keystrokes.
+    /// takeFocus: false is only for debug snapshots: the panel is laid out but never put on screen,
+    /// so it can't catch anything you type.
     func show(takeFocus: Bool) {
         pasteOnRelease = false
         renaming = nil
         scope = .all
+        pinsExpanded = false
         appFilter = nil
         kindFilter = nil
         showNumbers = false
@@ -111,7 +119,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         reload(keepSelection: false)
         refreshChrome()
         panel.setContentSize(NSSize(width: 760, height: 470))
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        let screen = Self.screenOfFrontWindow()
+            ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let f = screen?.visibleFrame {
             let size = panel.frame.size
             panel.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.minY + f.height * 0.62 - size.height / 2))
@@ -120,11 +129,30 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(search)
         } else {
-            panel.orderFrontRegardless()
+            panel.contentView?.layoutSubtreeIfNeeded()
         }
     }
 
+    /// The screen of the window you're typing in: that's where the paste goes, even if the mouse is on another monitor.
+    /// Window bounds from the window list need no permission (only titles would).
+    static func screenOfFrontWindow() -> NSScreen? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let primary = NSScreen.screens.first else { return nil }
+        // Front to back: the app's first normal window is the one in front.
+        for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+            guard let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b), r.width > 50, r.height > 50 else { continue }
+            // Window-list coordinates start at the top-left of the main screen; AppKit's at the bottom-left.
+            let center = NSPoint(x: r.midX, y: primary.frame.maxY - r.midY)
+            return NSScreen.screens.first { NSMouseInRect(center, $0.frame, false) }
+        }
+        return nil
+    }
+
     func close() {
+        undoTimer?.invalidate()
+        undoBtn.isHidden = true
         pasteOnRelease = false
         renaming = nil
         revealedID = nil
@@ -145,9 +173,15 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         if let i = rows.firstIndex(where: { $0.isSecret }) { table.selectRowIndexes([i], byExtendingSelection: false); shot("-secret") }
         if let i = rows.firstIndex(where: { $0.kind == .image }) { table.selectRowIndexes([i], byExtendingSelection: false); shot("-image") }
         table.selectRowIndexes([recentStart], byExtendingSelection: false)
-        if let cell = table.view(atColumn: 0, row: recentStart + 1, makeIfNecessary: false) as? ClipCell {
+        if rows.indices.contains(recentStart + 1),
+           let cell = table.view(atColumn: 0, row: recentStart + 1, makeIfNecessary: true) as? ClipCell {
             cell.setHover(true); shot("-hover"); cell.setHover(false)
         }
+        if rows.indices.contains(recentStart + 1) {
+            table.selectRowIndexes([recentStart + 1], byExtendingSelection: false)
+            deleteSelected(); shot("-undo"); undoDelete(); shot("-undone")
+        }
+        pinsExpanded = true; reload(keepSelection: false); shot("-expanded"); pinsExpanded = false; reload(keepSelection: false)
         table.selectRowIndexes([0], byExtendingSelection: false); shot("-pinned")
     }
     #endif
@@ -166,6 +200,17 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         var pins = store.list(scope: .pinned, app: appFilter, query: query)
         var recent = scope == .pinned ? [] : store.list(scope: .all, app: appFilter, query: query).filter { !$0.pinned }
         if let k = kindFilter { pins = pins.filter(k.includes); recent = recent.filter(k.includes) }
+        hiddenPins = []
+        if !pinsExpanded, query.isEmpty, scope != .pinned, appFilter == nil, kindFilter == nil,
+           pins.count > Self.collapsedPins + 1 {   // folding away a single pin saves nothing
+            let extra = pins.dropFirst(Self.collapsedPins)
+            if extra.contains(where: { selectedIDs.contains($0.id) }) {
+                pinsExpanded = true   // e.g. you just pinned it: don't hide what you're looking at
+            } else {
+                hiddenPins = Array(extra)
+                pins = Array(pins.prefix(Self.collapsedPins))
+            }
+        }
         rows = pins + recent
         pinCount = pins.count
         table.reloadData()
@@ -250,12 +295,36 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         let items = selectedItems
         guard !items.isEmpty else { return }
         let first = table.selectedRowIndexes.first ?? 0
-        for i in items { store.remove(i) }
+        store.remove(items)
+        offerUndo()
         reload(keepSelection: false)
         if !rows.isEmpty {
             let r = min(first, rows.count - 1)
             table.selectRowIndexes([r], byExtendingSelection: false)
             table.scrollRowToVisible(r)
+        }
+    }
+
+    // MARK: - Undo delete
+
+    /// A small "Undo Delete" button over the list for a few seconds; ⌘Z does the same while it's there.
+    private func offerUndo() {
+        undoBtn.isHidden = false
+        undoTimer?.invalidate()
+        let t = Timer(timeInterval: 6, repeats: false) { [weak self] _ in self?.undoBtn.isHidden = true }
+        RunLoop.main.add(t, forMode: .common)
+        undoTimer = t
+    }
+
+    @objc private func undoDelete() {
+        undoTimer?.invalidate()
+        undoBtn.isHidden = true
+        let back = store.undoRemove()
+        reload(keepSelection: false)
+        let idx = IndexSet(rows.indices.filter { i in back.contains { $0 === rows[i] } })
+        if let f = idx.first {
+            table.selectRowIndexes(idx, byExtendingSelection: false)
+            table.scrollRowToVisible(f)
         }
     }
 
@@ -354,6 +423,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         case kVK_ANSI_C:
             if let ed = editor, ed.selectedRange().length > 0 { return false }  // copying text from the search box
             copySelected(); return true
+        case kVK_ANSI_Z where !undoBtn.isHidden && !shift:
+            undoDelete(); return true
         case kVK_ANSI_A, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Z:
             // No main menu in a menu-bar app: route standard editing shortcuts to the search box.
             let sel: Selector = [kVK_ANSI_A: #selector(NSText.selectAll(_:)), kVK_ANSI_V: #selector(NSText.paste(_:)),
@@ -659,11 +730,25 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         cell.title.font = .systemFont(ofSize: 13, weight: named ? .semibold : (item.kind == .link ? .medium : .regular))
         cell.shortcut.stringValue = showNumbers && row < 9 ? "⌘\(row + 1)" : ""
         cell.pin.isHidden = !item.pinned
+        let foldsHere = item.pinned && row == pinCount - 1 && !hiddenPins.isEmpty
+        cell.moreBtn.isHidden = !foldsHere
+        if foldsHere {
+            cell.pin.isHidden = true
+            cell.moreCount = hiddenPins.count
+            cell.moreBtn.toolTip = "Show \(hiddenPins.count) more pinned: "
+                + hiddenPins.prefix(6).map(\.listTitle).joined(separator: ", ") + (hiddenPins.count > 6 ? "…" : "")
+            cell.onMore = { [weak self] in
+                guard let self else { return }
+                self.pinsExpanded = true
+                self.reload(keepSelection: true)
+            }
+        }
         // Pinned items are what you use every day: no one-click delete for them (right-click → Delete still works).
         cell.canDelete = !item.pinned
         cell.onDelete = { [weak self, weak item] in
             guard let self, let item else { return }
             self.store.remove(item)
+            self.offerUndo()
         }
         if let p = cell.window?.mouseLocationOutsideOfEventStream {
             cell.setHover(cell.bounds.contains(cell.convert(p, from: nil)))
@@ -937,7 +1022,15 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         // List on the left (fixed width), preview takes the rest.
         let split = NSView()
         let divider = vline()
-        for v in [listScroll, divider, previewBox] {
+        undoBtn.title = "Undo Delete"
+        undoBtn.bezelStyle = .inline
+        undoBtn.controlSize = .regular
+        undoBtn.target = self
+        undoBtn.action = #selector(undoDelete)
+        undoBtn.toolTip = "⌘Z"
+        undoBtn.refusesFirstResponder = true
+        undoBtn.isHidden = true
+        for v in [listScroll, divider, previewBox, undoBtn] {
             v.translatesAutoresizingMaskIntoConstraints = false
             split.addSubview(v)
         }
@@ -946,6 +1039,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             listScroll.topAnchor.constraint(equalTo: split.topAnchor, constant: 4),
             listScroll.bottomAnchor.constraint(equalTo: split.bottomAnchor, constant: -4),
             listScroll.widthAnchor.constraint(equalToConstant: 340),
+            undoBtn.centerXAnchor.constraint(equalTo: listScroll.centerXAnchor),
+            undoBtn.bottomAnchor.constraint(equalTo: listScroll.bottomAnchor, constant: -12),
             divider.leadingAnchor.constraint(equalTo: listScroll.trailingAnchor),
             divider.topAnchor.constraint(equalTo: split.topAnchor),
             divider.bottomAnchor.constraint(equalTo: split.bottomAnchor),
@@ -1015,6 +1110,10 @@ final class ClipCell: NSTableCellView {
     let title = NSTextField(labelWithString: "")
     let shortcut = NSTextField(labelWithString: "")
     let pin = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")!)
+    /// "+3" on the last visible pin when more pins are folded away.
+    let moreBtn = NSButton()
+    var onMore: (() -> Void)?
+    var moreCount = 0 { didSet { styleMore() } }
     /// × that appears while the pointer is over an unpinned row.
     let deleteBtn = NSButton()
     var onDelete: (() -> Void)?
@@ -1042,7 +1141,13 @@ final class ClipCell: NSTableCellView {
         deleteBtn.target = self
         deleteBtn.action = #selector(deleteClicked)
         deleteBtn.isHidden = true
-        let stack = NSStackView(views: [icon, title, pin, shortcut, deleteBtn])
+        moreBtn.isBordered = false
+        moreBtn.refusesFirstResponder = true
+        moreBtn.target = self
+        moreBtn.action = #selector(moreClicked)
+        moreBtn.isHidden = true
+        moreBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let stack = NSStackView(views: [icon, title, pin, moreBtn, shortcut, deleteBtn])
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -1058,6 +1163,14 @@ final class ClipCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func deleteClicked() { onDelete?() }
+    @objc private func moreClicked() { onMore?() }
+
+    private func styleMore(selected: Bool = false) {
+        moreBtn.attributedTitle = NSAttributedString(string: "+\(moreCount)", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: selected ? NSColor.alternateSelectedControlTextColor : NSColor.secondaryLabelColor,
+        ])
+    }
 
     func setHover(_ on: Bool) {
         hovering = on && canDelete
@@ -1081,6 +1194,7 @@ final class ClipCell: NSTableCellView {
             shortcut.textColor = selected ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75) : .tertiaryLabelColor
             pin.contentTintColor = selected ? .alternateSelectedControlTextColor : .tertiaryLabelColor
             deleteBtn.contentTintColor = selected ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.8) : .tertiaryLabelColor
+            styleMore(selected: selected)
         }
     }
 }

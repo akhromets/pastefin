@@ -24,9 +24,11 @@ Copy as usual. There's nothing to switch on first, because Clipstack remembers e
 
 ### The history window
 
-**⇧⌘V** opens a single list:
+**⇧⌘V** opens a single list on the monitor you're working on (the one with the active window, not the mouse):
 
-- **Pinned items** are always at the top, so the things you use every day are never lost.
+- **Pinned items** are always at the top, so the things you use every day are never lost. After five, the rest fold
+  into **+N** on the fifth row, so recent copies stay in view. Click it to see them all. Search always looks
+  through all of them.
 - Below a thin line come your **recent copies**, newest first. The newest one is selected when the window opens.
 
 ### Paste something you copied earlier
@@ -64,7 +66,8 @@ You never have to decide anything when you copy. Unpinned items are forgotten a 
 pasted them. What you use stays, and what you pinned stays forever. Change the period (a day, a week, a month or
 never) in Settings → **History**.
 
-To delete something right now, hover over it and click **×**, or select it and press **⌘⌫**. Pinned items have no ×,
+To delete something right now, hover over it and click **×**, or select it and press **⌘⌫**. Changed your mind?
+Click **Undo Delete** at the bottom of the list, or press **⌘Z**, while the window is open. Pinned items have no ×,
 so a stray click can't remove a snippet you use every day. Delete them with right-click → **Delete**.
 
 ### With the mouse
@@ -131,6 +134,7 @@ Right-click an image → **Paste Text from Image**.
 | `⌘I` | show or hide a password |
 | `@app` in search | only items copied from that app |
 | `⌘⌫` | delete |
+| `⌘Z` | undo the last delete |
 | `Esc` | clear the search; press again to close |
 
 Pasting from history doesn't reorder the list, so the numbers stay put.
@@ -141,6 +145,16 @@ You can change the shortcuts in Settings (Clipstack menu → **Settings…**). Y
 > In Chrome, Slack and some other apps, ⇧⌘V means "paste and match style". Clipstack takes that shortcut over,
 > the same way Paste does. To paste without formatting, use `⌥↩` in the history window, or turn on plain-text
 > pasting in Settings.
+
+## Open at login
+
+Turn it on in Settings, or from a terminal:
+
+```bash
+~/Applications/Clipstack.app/Contents/MacOS/Clipstack --login-item on
+```
+
+`off` turns it off, `status` shows the current setting.
 
 ## Accessibility permission
 

@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 print(m.items.map { $0.isSeparatorItem ? "───" : $0.title + ($0.keyEquivalent.isEmpty ? "" : "  [\($0.keyEquivalent)]") }.joined(separator: "\n"))
                 self.settings = SettingsWindowController(app: self)
                 self.settings?.window?.appearance = NSAppearance(named: .aqua)   // the snapshot has no window backdrop
-                self.settings?.present()
+                self.settings?.renderOffscreen()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     if let v = self.settings?.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                         v.cacheDisplay(in: v.bounds, to: rep)
@@ -81,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pb = NSPasteboard(name: .init("dev.local.clipstack.seed.\(UUID().uuidString)"))
         defer { pb.releaseGlobally() }
         let samples = ["SELECT * FROM orders WHERE status = 'active';", "docker compose up -d --build",
+                       "kubectl get pods -n staging", "ssh deploy@build-01.internal", "git log --oneline -20",
+                       "npm run dev -- --port 5173", "Thanks, looks good to me!",
                        "https://shop.example.com/item?id=7&utm_source=tg", "Qw7!demo_Secret3",
                        "ghp_Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2", "Meeting moved to Thursday, 3 pm"]
         for (n, t) in samples.enumerated() {
@@ -89,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let c = PasteboardMonitor.read(pb, source: nil) else { continue }
             let it = store.add(c)
             it.date = Date().addingTimeInterval(TimeInterval(n - samples.count) * 60)
-            if n < 2 { store.togglePin(it) }
+            if n < 7 { store.togglePin(it); it.pinnedAt = Date().addingTimeInterval(TimeInterval(n)) }
             if n == 0 { store.rename(it, to: "SQL: active orders") }
         }
     }
@@ -232,19 +234,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate()
         let a = NSAlert()
         a.messageText = "Clipstack lives in the menu bar"
+        let hk = Settings.shared.historyHotKey.display
         a.informativeText = """
-        Copy as usual — nothing to switch on beforehand.
+        Copy as usual. \(hk) shows everything you copied.
 
-        \(Settings.shared.historyHotKey.display) — history. Hold \(Settings.shared.historyHotKey.modifiersDisplay) and press V again to go back one item; let go to paste. ⌘1…⌘9 paste the Nth item.
-
-        Copied several things? Press \(Settings.shared.historyHotKey.display), pick the earliest one and press ⇧↩: it’s pasted, and each next ⌘V pastes the next one in order. Or ⇧⌘3 for the last three.
-
-        Right-click any item for all actions.
-
-        To press ⌘V for you and to paste in order, Clipstack needs Accessibility access. Without it everything still works: the item goes to the clipboard and you press ⌘V.
-
-        Passwords from password managers and Keychain are not recorded. History stays on this Mac.
+        Press ⌘C twice to keep something. Everything else is forgotten after a week.
         """
+        if Paster.isTrusted {
+            a.addButton(withTitle: "OK")
+            a.runModal()
+            return
+        }
+        a.informativeText += "\n\nAllow Accessibility so Clipstack can paste for you."
         a.addButton(withTitle: "Enable Auto-Paste")
         a.addButton(withTitle: "Later")
         if a.runModal() == .alertFirstButtonReturn { Paster.requestAccessibility() }

@@ -233,19 +233,45 @@ final class HistoryStore {
         return nil
     }
 
-    func remove(_ item: ClipItem) {
-        deleteBlobs(item)
-        items.removeAll { $0 === item }
+    func remove(_ item: ClipItem) { remove([item]) }
+
+    /// Deletes, but keeps the last deletion for Undo. Its files stay on disk until the next deletion;
+    /// if the app quits first, the next launch cleans them up as orphans.
+    func remove(_ list: [ClipItem]) {
+        purgeUndo()
+        undoStash = list.compactMap { i in items.firstIndex { $0 === i }.map { (i, $0) } }.sorted { $0.1 < $1.1 }
+        items.removeAll { i in list.contains { $0 === i } }
         changed()
     }
 
+    var canUndoRemove: Bool { !undoStash.isEmpty }
+
+    /// Puts the last deleted items back where they were.
+    @discardableResult
+    func undoRemove() -> [ClipItem] {
+        guard !undoStash.isEmpty else { return [] }
+        for (item, index) in undoStash { items.insert(item, at: min(index, items.count)) }
+        let back = undoStash.map(\.0)
+        undoStash = []
+        changed()
+        return back
+    }
+
+    private func purgeUndo() {
+        for (item, _) in undoStash { deleteBlobs(item) }
+        undoStash = []
+    }
+
     func clear(keepPinned: Bool = true) {
+        purgeUndo()
         for i in items where !(keepPinned && i.pinned) { deleteBlobs(i) }
         items.removeAll { !(keepPinned && $0.pinned) }
         changed()
     }
 
     // MARK: - Internals
+
+    private var undoStash: [(ClipItem, Int)] = []
 
     private func moveToFront(_ item: ClipItem) {
         items.removeAll { $0 === item }

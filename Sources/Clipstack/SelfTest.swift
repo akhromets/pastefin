@@ -79,7 +79,16 @@ enum SelfTest {
         put([(.string, Data("https://a.example".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!)
         check(store.list(scope: .links).count == 1 && store.list(scope: .text).allSatisfy { $0.kind != .link }, "type filters")
         check(store.list(query: "@nothing").isEmpty, "@app filters by source app")
-        store.remove(store.items[0])
+        let doomed = store.items[0], before = store.items.map(\.id)
+        store.remove(doomed)
+        check(!store.items.contains { $0 === doomed }, "delete removes the item")
+        store.undoRemove()
+        check(store.items.map(\.id) == before && store.fullText(doomed) == doomed.text, "undo puts it back in place, with its data")
+        store.remove(doomed)
+        store.remove(store.items.last!)   // a newer deletion makes the older one final
+        check(!FileManager.default.fileExists(atPath: tmp.appendingPathComponent("blobs/\(doomed.id.uuidString)").path),
+              "only the last deletion can be undone; older ones are gone from disk")
+        store.undoRemove()
         store.rename(store.items[0], to: "")
         check(store.items[0].name == nil && store.items[0].pinned, "clearing a name keeps the pin")
         check(store.fullText(store.items[0]) == "ёлка привет", "full text is read back from disk")
