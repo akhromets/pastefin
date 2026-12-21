@@ -12,21 +12,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #endif
         return HistoryStore()
     }()
-    lazy var monitor = PasteboardMonitor(store: store)
-    lazy var paster = Paster(store: store, monitor: monitor)
-    lazy var queue = QueueController(paster: paster)
-    private lazy var layoutDefaults: UserDefaults = {
+    lazy var monitor: PasteboardMonitor = {
         #if DEBUG
         if ProcessInfo.processInfo.environment["CLIPSTACK_SNAPSHOT"] != nil {
-            let suite = "dev.local.clipstack.layout-tests"
-            let defaults = UserDefaults(suiteName: suite)!
-            defaults.removePersistentDomain(forName: suite)
-            return defaults
+            let board = NSPasteboard(name: .init("pastefin.ui." + UUID().uuidString))
+            return PasteboardMonitor(store: store, pasteboard: board)
         }
         #endif
-        return .standard
+        return PasteboardMonitor(store: store)
     }()
-    lazy var panel = PanelController(store: store, paster: paster, queue: queue, layoutDefaults: layoutDefaults)
+    lazy var paster = Paster(store: store, monitor: monitor)
+    lazy var queue = QueueController(paster: paster)
+    lazy var panel = PanelController(store: store, paster: paster, queue: queue)
     private var statusItem: NSStatusItem!
     private var settings: SettingsWindowController?
     private(set) var hotKeyOK = (history: true, queue: true)
@@ -101,7 +98,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if store.items.isEmpty { seedSamples() }
             panel.show(takeFocus: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                self.panel.debugSnapshots(prefix: snap)
+                self.panel.debugSnapshots(prefix: snap, board: self.monitor.pb)
+                self.monitor.pb.releaseGlobally()
                 self.panel.close()
                 self.panel.shelf.show(Array(self.store.items.prefix(4)), offscreen: true)
                 self.panel.shelf.snapshot(snap + "-shelf.png")
@@ -139,24 +137,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func seedSamples() {
         let pb = NSPasteboard(name: .init("dev.local.clipstack.seed.\(UUID().uuidString)"))
         defer { pb.releaseGlobally() }
-        let samples = ["SELECT * FROM orders WHERE status = 'active';", "docker compose up -d --build",
-                       "kubectl get pods -n staging", "ssh deploy@build-01.internal", "git log --oneline -20",
-                       "npm run dev -- --port 5173", "Thanks, looks good to me!",
-                       "Qw7!demo_Secret3", "ghp_Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2",
-                       "https://studio.example.com", "Mira Chen", "mira@example.com",
-                       "Studio visit · Thursday at 3 pm"]
-        for (n, t) in samples.enumerated() {
+        let samples: [(String, String, String, String?)] = [
+            ("Terminal", "Terminal", "ssh deploy@build-01.internal", "Staging"),
+            ("Mail", "mail", "hello@example.com", "Work email"),
+            ("Xcode", "dt.Xcode", "SELECT * FROM orders WHERE status = 'active';", "Active orders"),
+            ("Safari", "Safari", "https://studio.example.com/projects/2026/branding/drafts/cover-blue", nil),
+            ("Safari", "Safari", "https://studio.example.com/projects/2026/branding/drafts/cover-green", nil),
+            ("Terminal", "Terminal", "Qw7!demo_Secret3", nil),
+            ("Terminal", "Terminal", "git switch -c feature/search", nil),
+            ("Messages", "MobileSMS", "Mira Chen", nil),
+            ("Safari", "Safari", "https://studio.example.com/visit", nil),
+            ("Preview", "Preview", "", nil),
+            ("Mail", "mail", "mira@example.com", nil),
+            ("Notes", "Notes", "Studio visit\nThursday at 3 pm", nil)
+        ]
+        for (n, sample) in samples.enumerated() {
+            let (app, bundle, value, pin) = sample
             pb.clearContents()
-            pb.setString(t, forType: .string)
-            guard let c = PasteboardMonitor.read(pb, source: nil) else { continue }
-            guard let it = store.add(c) else { continue }
-            let apps = [("Terminal", "com.apple.Terminal"), ("Xcode", "com.apple.dt.Xcode"), ("Notes", "com.apple.Notes"), ("Safari", "com.apple.Safari"), ("Mail", "com.apple.mail"), ("Messages", "com.apple.MobileSMS")]
-            let source = apps[[1,0,0,0,1,0,2,0,0,3,5,4,2][n]]
-            it.sourceName = source.0
-            it.sourceBundleID = source.1
+            if value.isEmpty {
+                let size = NSSize(width: 600, height: 300)
+                let image = NSImage(size: size)
+                image.lockFocus()
+                NSGradient(starting: .systemOrange, ending: .systemPink)?.draw(in: NSRect(origin: .zero, size: size), angle: 90)
+                NSColor.white.withAlphaComponent(0.9).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 370, y: 122, width: 106, height: 106)).fill()
+                for n in 0..<4 {
+                    let path = NSBezierPath()
+                    path.move(to: .zero)
+                    for x in 0...600 {
+                        let y = 125 - Double(n)*30 + 45*cos(Double(x)/90 + Double(n)*2)
+                        path.line(to: CGPoint(x: Double(x), y: y))
+                    }
+                    path.line(to: CGPoint(x: 600, y: 0))
+                    NSColor(srgbRed: 0.12, green: 0.13, blue: 0.4, alpha: 0.47).setFill()
+                    path.fill()
+                }
+                image.unlockFocus()
+                pb.setData(image.tiffRepresentation!, forType: .tiff)
+            } else { pb.setString(value, forType: .string) }
+            guard let c = PasteboardMonitor.read(pb, source: nil), let it = store.add(c) else { continue }
+            it.sourceName = app
+            it.sourceBundleID = "com.apple." + bundle
             it.date = Date().addingTimeInterval(TimeInterval(n - samples.count) * 60)
-            if n < 7 { store.togglePin(it); it.pinnedAt = Date().addingTimeInterval(TimeInterval(n)) }
-            if n == 0 { store.rename(it, to: "SQL: active orders") }
+            if let pin { store.rename(it, to: pin); it.pinnedAt = Date().addingTimeInterval(TimeInterval(n)) }
         }
     }
     #endif

@@ -4,7 +4,7 @@
 <h1 align="center">Pastefin</h1>
 <p align="center">
   <strong>Copy once. Paste wherever you need it.</strong><br>
-  A floating shelf and encrypted clipboard history for macOS.
+  Searchable, encrypted clipboard history for macOS.
 </p>
 <p align="center">
   <a href="https://akhromets.github.io/pastefin/">Website</a> ·
@@ -16,42 +16,36 @@
 </p>
 
 <p align="center">
-  <img src="docs/shelf.png" width="324" alt="Pastefin shelf with an appointment, an email address, a name and a link">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/history-light.png">
+    <img src="screenshot.png" width="1040" alt="Recent clipboard cards with search and pinned shortcuts">
+  </picture>
 </p>
 
-**[Pastefin 2.0.0](https://github.com/akhromets/pastefin/releases/tag/v2.0.0)** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
+**[Pastefin 2.1.0](https://github.com/akhromets/pastefin/releases/tag/v2.1.0)** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
+
 
 ## Copy once, use it again
 
-Select a line in history with <kbd>⇧⌘V</kbd> and <kbd>↩</kbd>. Paste it again anywhere with <kbd>⌘V</kbd>. Ordinary picks stay on the clipboard by default. If automatic paste is off, press <kbd>⌘V</kbd> for the first paste too.
+Press **⇧⌘V** and click a card. Or type to search, move with **↑ ↓** and press **Return**. If the card says **Copy**, press **⌘V** in the destination. Ordinary picks stay on the clipboard by default, ready for another **⌘V**.
 
 ## Keep several copies in reach
 
-Choose **Paste Options → Keep History Open** to paste from the list repeatedly. To work with a smaller set, choose **Paste Options → Open a Small Window…**, check the rows you need and click **Open Small Window**.
+Copy a name, an email address and a link. Choose **Keep Last Four on Screen** from the menu bar. Click or drag any of the cards across apps, in any order. New copies leave this window alone.
 
-Copy a name, an email address and a link. Choose **Keep Last Four on Screen** from the menu bar. The shelf stays above your windows while you switch apps.
-
-- **Drag** a card into a field or document that accepts drops. The shelf stays put.
-- **Click** to paste into the active app with auto-paste enabled. Otherwise, click to copy, then press <kbd>⌘V</kbd>.
-- **Reuse** any card as often as you like. New copies leave the shelf alone. Drag its header to move it.
-- **Pick your own set** in history with <kbd>⌘D</kbd>. Use <kbd>⇧⌘D</kbd> for the four latest distinct items. The shelf holds up to nine.
+To pick your own set, **⌘-click** up to nine cards in history and press **⌘D**. To combine several pieces of text instead, select them in order and press **Return**.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/history-light.png">
-    <img src="screenshot.png" width="540" alt="Pinned and recent items in clipboard history with Copy on the selected row">
-  </picture>
+  <img src="docs/shelf.png" width="324" alt="A floating set of reusable clips">
 </p>
 
 ## Fill a form in order
 
-Choose **Paste Options → Paste in Order…**, click items in the desired order, then click **Paste first** or **Start sequence**. For a sequence with repeats, choose **⌘T → Recent Copies in Order… → Last 3 copies**. Review the list and choose **Paste in Order**. With auto-paste enabled, Pastefin inserts the first item immediately. Otherwise press <kbd>⌘V</kbd> for the first item too. Each subsequent <kbd>⌘V</kbd> inserts the next. This requires Accessibility. Use the menu bar to skip, go back or cancel.
-
-The last nine captured events live in memory for this session. A → B → A stays A → B → A, even if B is pinned. Two quick copies of the same item count as one when double-copy pinning is on. Pauses and excluded copies break the sequence. Very fast programmatic copies can be missed, so check the preview.
+**⌘-click** cards in the order you need, then press **⇧Return**. With auto-paste on, the first item goes in immediately. Otherwise press **⌘V** for the first item too. Each subsequent **⌘V** inserts the next. This requires Accessibility. Use the menu bar to skip, go back or cancel.
 
 ## Install
 
-**macOS 14+** · [Download 2.0.0 DMG](https://github.com/akhromets/pastefin/releases/download/v2.0.0/Pastefin-2.0.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
+**macOS 14+** · [Download 2.1.0 DMG](https://github.com/akhromets/pastefin/releases/download/v2.1.0/Pastefin-2.1.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
 
 ### Homebrew
 
@@ -72,15 +66,15 @@ Quit Pastefin and use `brew upgrade akhromets/tap/pastefin` to update this insta
 
 **Upgrading from Clipstack** — quit the old app and move its bundle out of Applications before installing Pastefin. Keep the original data folder and the **Clipstack History** key. macOS may request access to that key again. Use the DMG or build from source for the first renamed version. Older updaters look for Clipstack archives.
 
-**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. The 2.0.0 release is locally signed without Apple notarization. macOS may block a downloaded copy.
+**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. The 2.1.0 release is locally signed without Apple notarization. macOS may block a downloaded copy.
 
-**From source** — install the Xcode Command Line Tools with Swift 5.9 or later. For a local build with private-channel updates, run
+**From source** — install the Xcode Command Line Tools with Swift 5.9 or later. For a local build with public updates, run
 
 ```sh
-./build.sh --install
+./build.sh --public
 ```
 
-The script runs the self-tests, signs the app locally, installs it in `~/Applications` and launches it. Quit any running copy before reinstalling.
+The script runs the self-tests and signs the app locally. Quit any running copy and move `build/public/Pastefin.app` to `~/Applications`.
 
 **Upgrading from 1.4.0?** Install the DMG if your old build cannot check for updates. Pastefin 2.0 checks public releases without a GitHub account or CLI. Keep your existing Keychain item and history folder.
 
@@ -97,16 +91,16 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 | :--- | :--- |
 | **Find a copy** | Open history and type `@chrome invoice`. Search includes text recognized in screenshots, in English and Russian. |
 | **Keep a snippet** | Press <kbd>⌘C</kbd> twice quickly to pin it. Give it a searchable name with <kbd>⌘R</kbd> in history. |
-| **Paste the previous copy** | Hold <kbd>⇧⌘</kbd>, tap <kbd>V</kbd> twice, then release. |
-| **Clean up text** | Press <kbd>⌘T</kbd> for **Paste As**. Format JSON, remove tracking parameters or flatten line breaks. |
+| **Use a recent copy** | Hold ⌘ to see numbers. Press ⌘1 through ⌘9 to use a result directly. |
+| **Inspect a clip** | Space opens a preview. Use ⇧Space while searching. Right-click or press ⌘T for actions. |
 | **Undo a deletion** | Press <kbd>⌘Z</kbd> within six seconds while history is still open. |
 
-[Explore all shortcuts, filters and mouse actions →](docs/GUIDE.md)
+[Explore shortcuts and mouse actions →](docs/GUIDE.md)
 
 ## Privacy
 
 > [!IMPORTANT]
-> **Ordinary text copies can be pinned, including local passwords.** Press ⌘C twice, name the pin with ⌘R and use ⌘I to reveal it. Detection can miss secrets. Use **Hide as Password** for a missed item, or turn on **Skip likely passwords and tokens** to exclude likely secrets from future captures.
+> **Ordinary text copies can be pinned, including local passwords.** Press ⌘C twice, name the pin with ⌘R and use ⌘I to reveal it. Detection can miss secrets. Use **Mask as Password** for a missed item, or turn on **Skip likely passwords and tokens** to exclude likely secrets from future captures.
 
 - Pastefin encrypts the index and every saved clipboard format in `~/Library/Application Support/Clipstack` using AES-256-GCM. This covers pin names, images and OCR results. The **Clipstack History** key lives in macOS Keychain.
 - Encryption protects stored content. Text can still appear in the system clipboard, an editor or the destination app. Use **Pause Recording** before copying anything you want to keep out of history.

@@ -14,7 +14,7 @@ grep -qx 'LAB PASS' "$log"
 prefix="$HOME/Library/Containers/com.akhromets.Pastefin.SandboxLab/Data/tmp/fixture-$RANDOM"
 CLIPSTACK_SNAPSHOT="$prefix" "$app/Contents/MacOS/Pastefin" > "$log.ui" 2> "$log.ui.err"
 grep -q 'Open History' "$log.ui"
-for name in General Privacy History shelf preview cards settings; do
+for name in General Privacy History shelf preview pinned search settings; do
   test -s "$prefix-$name.png"
 done
 echo "AppKit samples passed"

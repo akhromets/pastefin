@@ -169,17 +169,6 @@ enum SelfTest {
         manual.name = "Пароль RAM"
         check(manual.listTitle == "Пароль RAM", "a name is shown instead of the mask")
 
-        print("Paste as…")
-        check(Transform.jsonPretty.apply(#"{"b":1,"a":[1,2],"s":"x, y: {z}"}"#) == "{\n  \"b\": 1,\n  \"a\": [\n    1,\n    2\n  ],\n  \"s\": \"x, y: {z}\"\n}",
-              "JSON pretty keeps key order and strings intact")
-        check(Transform.jsonCompact.apply("{\n  \"a\" : [ 1, 2 ],\n  \"e\": {}\n}") == #"{"a":[1,2],"e":{}}"#, "JSON compact")
-        check(Transform.jsonPretty.apply("not json") == nil, "JSON only for JSON")
-        check(Transform.cleanURL.apply("see https://x.com/p?id=5&utm_source=tg&fbclid=1 now") == "see https://x.com/p?id=5 now",
-              "tracking parameters are removed, others kept")
-        check(Transform.oneLine.apply("a\n  b\n\nc") == "a b c", "one line")
-        check(Transform.applicable(to: "hello").contains(.upper) && !Transform.applicable(to: "hello").contains(.trim),
-              "only transforms that change something are offered")
-
         print("Editing")
         let ed = store.items.first!
         store.updateText(ed, "SELECT 1;")

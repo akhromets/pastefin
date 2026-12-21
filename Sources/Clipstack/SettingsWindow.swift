@@ -400,7 +400,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
         historyRecorder.onChange = { [weak self] s in Settings.shared.historyHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
         queueRecorder.onChange = { [weak self] s in Settings.shared.queueHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
-        queueRecorder.toolTip = "Optional: start a queue up front. You can always paste a series later with ⇧↩ in History."
+        queueRecorder.toolTip = "Optional: start a queue up front. In History, ⌘-click clips and press ⇧↩ to paste in order."
         hotKeyStatus.textColor = .systemRed
         hotKeyStatus.font = .systemFont(ofSize: 11)
 

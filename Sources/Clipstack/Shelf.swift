@@ -7,7 +7,7 @@ private final class ShelfPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-private final class ShelfRow: NSButton, NSDraggingSource {
+class DraggableClipButton: NSButton, NSDraggingSource {
     var dragWriter: (() -> NSPasteboardItem?)?
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -41,11 +41,6 @@ private final class ShelfRow: NSButton, NSDraggingSource {
     }
 
     var over = false { didSet { needsDisplay = true } }
-    var thumbnail: NSImage?
-    var symbol = "doc.text"
-    var accent = NSColor.systemTeal
-    var actionText = ""
-    var detail = ""
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func updateTrackingAreas() {
@@ -55,6 +50,15 @@ private final class ShelfRow: NSButton, NSDraggingSource {
     }
     override func mouseEntered(with event: NSEvent) { over = true }
     override func mouseExited(with event: NSEvent) { over = false }
+}
+
+private final class ShelfRow: DraggableClipButton {
+    var thumbnail: NSImage?
+    var symbol = "doc.text"
+    var accent = NSColor.systemTeal
+    var actionText = ""
+    var detail = ""
+
     override func draw(_ dirtyRect: NSRect) {
 
         (isHighlighted ? accent.withAlphaComponent(0.28) : over ? accent.withAlphaComponent(0.15) :
