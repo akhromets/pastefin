@@ -38,3 +38,7 @@ Commit and push the reviewed source, then run from that same clean commit with a
 This checks for a clean checkout at the pushed main commit, rebuilds and attaches the DMG, ZIP, ZIP signature and SHA256SUMS.txt to a new GitHub Release. Creating a tag by itself does not run the local signing script.
 
 On the previous installed version, check for updates and approve the restart. Verify the new version, pins, recording pause and auto-paste. If launch fails, quit Pastefin and reinstall a compatible source version using the original signing directory. Once history is encrypted, use version 1.2.0 or later. A bundle exchange is atomic, but there is no automatic rollback after a launch failure.
+
+## Homebrew tap
+
+After publishing a stable tag, update `Formula/pastefin.rb` in [akhromets/homebrew-tap](https://github.com/akhromets/homebrew-tap). Verify the tag points to the release commit. Download its GitHub source tarball, calculate `shasum -a 256` on that archive and update the URL and SHA-256 together. Check the build script still supports the public channel and Homebrew’s build sandbox. Verify a fresh install and `brew test akhromets/tap/pastefin` before announcing the update.

@@ -53,6 +53,23 @@ The last nine captured events live in memory for this session. A → B → A sta
 
 **macOS 14+** · [Download 2.0.0 DMG](https://github.com/akhromets/pastefin/releases/download/v2.0.0/Pastefin-2.0.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
 
+### Homebrew
+
+Install from [our Homebrew tap](https://github.com/akhromets/homebrew-tap) and launch the menu bar app from Terminal.
+
+```sh
+brew install akhromets/tap/pastefin
+pastefin
+```
+
+Homebrew builds Pastefin from the tagged source on your Mac. You need [Homebrew](https://brew.sh/) and the Xcode Command Line Tools (`xcode-select --install`). The first build can take a few minutes.
+
+Quit any other copy before launching. Homebrew keeps the app in `$(brew --prefix pastefin)/libexec/Pastefin.app` and leaves Applications alone. The local build is ad hoc signed. macOS may ask again for Keychain or Accessibility access after you switch builds.
+
+Quit Pastefin and use `brew upgrade akhromets/tap/pastefin` to update this installation. Run `brew test akhromets/tap/pastefin` to verify it.
+
+### Other installation options
+
 **Upgrading from Clipstack** — quit the old app and move its bundle out of Applications before installing Pastefin. Keep the original data folder and the **Clipstack History** key. macOS may request access to that key again. Use the DMG or build from source for the first renamed version. Older updaters look for Clipstack archives.
 
 **From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. The 2.0.0 release is locally signed without Apple notarization. macOS may block a downloaded copy.
@@ -132,6 +149,6 @@ If the key or index is unavailable, recording stops. Unlock your login keychain 
 <details>
 <summary><strong>Uninstall</strong></summary>
 
-Disable **Open at login**, quit from the menu bar and move `~/Applications/Pastefin.app` to the Trash. To erase saved history too, remove `~/Library/Application Support/Clipstack`. To reset preferences, run `defaults delete dev.local.clipstack`.
+Disable **Open at login** and quit from the menu bar. For Homebrew, run `brew uninstall pastefin`. For a manual install, move Pastefin.app from your Applications folder to the Trash. To erase saved history too, remove `~/Library/Application Support/Clipstack`. To reset preferences, run `defaults delete dev.local.clipstack`.
 
 </details>

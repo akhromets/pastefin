@@ -27,3 +27,28 @@ tabs.forEach((button, index) => {
     tabs[target].click();
   };
 });
+
+const copyInstall = document.querySelector('.command button');
+if (navigator.clipboard?.writeText) {
+  const command = document.querySelector('.command code');
+  const status = document.querySelector('.brew-help');
+  let resetLabel;
+  copyInstall.hidden = false;
+  copyInstall.onclick = async () => {
+    clearTimeout(resetLabel);
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      copyInstall.textContent = 'Copied';
+      status.textContent = '';
+    } catch {
+      copyInstall.textContent = 'Copy';
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      status.textContent = 'Press ⌘C to copy the selected command.';
+    }
+    resetLabel = setTimeout(() => { copyInstall.textContent = 'Copy'; }, 2200);
+  };
+}
