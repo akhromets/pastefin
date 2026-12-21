@@ -12,7 +12,7 @@ for look in dark light; do
   [[ $look == light ]] && args=(--light)
   CLIPSTACK_SNAPSHOT="$out/$look" .build/debug/Pastefin "${args[@]}" > "$out/$look.log"
   grep -qx 'History interactions passed' "$out/$look.log"
-  for name in preview pinned search multiple shelf settings General History Privacy; do
+  for name in preview pinned search multiple shelf update settings General History Privacy; do
     test -s "$out/$look-$name.png"
   done
 done

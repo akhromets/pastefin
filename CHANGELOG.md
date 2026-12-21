@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.1
+
+- The menu shows the installed version.
+- The update window says that macOS will ask for your login password after the restart, and why.
+
 ## 2.3.0
 
 - **Selecting several items** works with search and the keyboard: the selection stays while you type or move, ⌘S selects a card, ⇧ with an arrow extends, and the button shows how many are selected.

@@ -131,8 +131,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 // Menu contents as text, settings window as a picture.
                 let m = NSMenu(); self.menuNeedsUpdate(m)
                 print(m.items.map { $0.isSeparatorItem ? "───" : $0.title + ($0.keyEquivalent.isEmpty ? "" : "  [\($0.keyEquivalent)]") }.joined(separator: "\n"))
+                precondition(m.items.contains { $0.title == "Pastefin \(Release.current)" }, "the menu shows the version")
                 self.settings = SettingsWindowController(app: self)
 
+                let update = Updater.installPrompt("v9.9.9")
+                update.layout()
+                precondition(update.informativeText.contains("Always Allow"), "an update warns about the password")
+                update.window.contentView?.superview?.writeSample(snap + "-update.png")
                 let (alert, _) = self.welcome()
                 alert.layout()
                 alert.window.contentView?.superview?.writeSample(snap + "-welcome.png")
@@ -361,6 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let s = item("Settings…", #selector(openSettings))
         s.keyEquivalent = ","
         menu.addItem(s)
+        menu.addItem(.separator())
         updater.addItems(to: menu)
         let quit = item("Quit Pastefin", #selector(quit))
         quit.keyEquivalent = "q"

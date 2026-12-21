@@ -137,6 +137,7 @@ final class Updater: NSObject {
     }
 
     func addItems(to menu: NSMenu) {
+        menu.addItem(.sectionHeader(title: "Pastefin \(Release.current)"))
         let title = busy ?? available.map { "Update to \($0)…" } ?? "Check for Updates…"
         let check = menu.addItem(withTitle: title, action: busy == nil ? #selector(clicked) : nil, keyEquivalent: "")
         check.target = self
@@ -176,15 +177,23 @@ final class Updater: NSObject {
         }
     }
 
-    @discardableResult
-    private func alert(_ title: String, _ message: String, action: String? = nil) -> Bool {
+    private func alert(_ title: String, _ message: String) {
         NSApp.activate()
         let a = NSAlert()
         a.messageText = title
         a.informativeText = message
-        if let action { a.addButton(withTitle: action) }
-        a.addButton(withTitle: action == nil ? "OK" : "Later")
-        return a.runModal() == .alertFirstButtonReturn
+        a.addButton(withTitle: "OK")
+        a.runModal()
+    }
+
+    /// Without an Apple Team ID, Keychain trusts one exact build, so macOS asks again after every update.
+    static func installPrompt(_ tag: String) -> NSAlert {
+        let a = NSAlert()
+        a.messageText = "Install Pastefin \(tag)?"
+        a.informativeText = "Installed version \(Release.current). Save any snippet edits first. Pastefin will verify the download and restart.\n\nmacOS will then ask for your login password, so the new version can use “Clipstack History”, the key to your saved items. Enter it and choose Always Allow."
+        a.addButton(withTitle: "Install and Restart")
+        a.addButton(withTitle: "Later")
+        return a
     }
 
     private func offer(_ tag: String) {
@@ -204,7 +213,8 @@ final class Updater: NSObject {
             alert("Rename the app to Pastefin.app", "Updates replace Pastefin.app in \(parent.lastPathComponent). Rename this copy, open it again and check for updates.")
             return
         }
-        guard alert("Install Pastefin \(tag)?", "Installed version \(Release.current). Save any snippet edits first. Pastefin will verify the download and restart.", action: "Install and Restart") else { return }
+        NSApp.activate()
+        guard Self.installPrompt(tag).runModal() == .alertFirstButtonReturn else { return }
         busy = "Installing \(tag)…"
         let folder = parent.appendingPathComponent(".clipstack-\(UUID())")
         DispatchQueue.global(qos: .utility).async {

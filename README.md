@@ -115,6 +115,10 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 
 Choose **Check for Updates…** in the menu bar, or enable **Check Daily for Updates**. A newer stable GitHub release appears as **Update to v…**. Choose **Install and Restart** to download and verify it. For a Homebrew install, Pastefin tells you to run `brew upgrade akhromets/tap/pastefin` instead.
 
+After an update, macOS asks for your login password so the new version can use **Clipstack History**, the key to your saved items. Enter it and choose **Always Allow**. This happens once per version, because Pastefin is not signed with an Apple Developer ID.
+
+The installed version is shown in the menu, above **Check for Updates…**.
+
 Every build reads public GitHub releases and verifies the update with the project’s pinned public key.
 
 [How to prepare a signed release →](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
