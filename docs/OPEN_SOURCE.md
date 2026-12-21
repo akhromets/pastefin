@@ -1,6 +1,6 @@
 # Pastefin 2.0 publication checklist
 
-The MIT license covers the code. Source is public. Version 2.0 is in development. No binary here has been approved for the Mac App Store.
+The MIT license covers the code. Source is public. Version 2.0 is distributed through GitHub Releases. No binary here has been approved for the Mac App Store.
 
 ## Release review
 

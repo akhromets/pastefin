@@ -7,7 +7,7 @@
   A floating shelf and encrypted clipboard history for macOS.
 </p>
 <p align="center">
-  <a href="https://akhromets.github.io/pastefin/">Website &amp; demo</a> ·
+  <a href="https://akhromets.github.io/pastefin/">Website</a> ·
   <a href="#install">Install</a> ·
   <a href="docs/GUIDE.md">User guide</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -19,7 +19,7 @@
   <img src="docs/shelf.png" width="324" alt="Pastefin shelf with an appointment, an email address, a name and a link">
 </p>
 
-**2.0 in development** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
+**[Pastefin 2.0.0](https://github.com/akhromets/pastefin/releases/tag/v2.0.0)** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
 
 ## Copy once, use it again
 
@@ -51,11 +51,11 @@ The last nine captured events live in memory for this session. A → B → A sta
 
 ## Install
 
-**macOS 14+** · [Download 1.4.0 DMG](https://github.com/akhromets/pastefin/releases/download/v1.4.0/Pastefin-1.4.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
+**macOS 14+** · [Download 2.0.0 DMG](https://github.com/akhromets/pastefin/releases/download/v2.0.0/Pastefin-2.0.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
 
 **Upgrading from Clipstack** — quit the old app and move its bundle out of Applications before installing Pastefin. Keep the original data folder and the **Clipstack History** key. macOS may request access to that key again. Use the DMG or build from source for the first renamed version. Older updaters look for Clipstack archives.
 
-**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. The 1.4.0 release is locally signed without Apple notarization. macOS may block a downloaded copy.
+**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. The 2.0.0 release is locally signed without Apple notarization. macOS may block a downloaded copy.
 
 **From source** — install the Xcode Command Line Tools with Swift 5.9 or later. For a local build with private-channel updates, run
 
@@ -65,9 +65,9 @@ The last nine captured events live in memory for this session. A → B → A sta
 
 The script runs the self-tests, signs the app locally, installs it in `~/Applications` and launches it. Quit any running copy before reinstalling.
 
-**Version 1.4.0** starts recording on launch and uses GitHub CLI for update checks.
+**Upgrading from 1.4.0?** Install the DMG if your old build cannot check for updates. Pastefin 2.0 checks public releases without a GitHub account or CLI. Keep your existing Keychain item and history folder.
 
-**Version 2.0 (in development)** — choose **Start Clipboard History** to record new copies. **Not Now** keeps recording off across launches. To start later, use the menu bar.
+**Version 2.0** — choose **Start Clipboard History** to record new copies. **Not Now** keeps recording off across launches. To start later, use the menu bar.
 
 Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security → Accessibility**. Enable Pastefin there for automatic paste and queues. Without permission, choose an item and press <kbd>⌘V</kbd> yourself.
 
