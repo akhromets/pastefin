@@ -1,0 +1,171 @@
+import AppKit
+import CryptoKit
+
+/// One stored pasteboard representation (one UTI of one pasteboard item).
+struct Representation: Codable {
+    let item: Int      // index of the NSPasteboardItem it belongs to
+    let type: String
+    let file: String   // blob file name inside the item's folder
+    let size: Int
+}
+
+enum ClipKind: String, Codable {
+    case text, rich, link, image, file
+}
+
+final class ClipItem: Codable {
+    let id: UUID
+    var date: Date
+    var pinned: Bool
+    var kind: ClipKind
+    /// Plain text (truncated) used for search, list and preview. For files: file paths; for images: a description.
+    var text: String
+    var textLength: Int
+    var lineCount: Int
+    var hash: String
+    var sourceBundleID: String?
+    var sourceName: String?
+    var imageWidth: Double?
+    var imageHeight: Double?
+    var reps: [Representation]
+    /// Your own label for a pinned item ("SQL: активные заказы"). Searchable.
+    var name: String?
+    /// When it was pinned: pins are listed in this order, so their ⌘1…⌘9 numbers stay put.
+    var pinnedAt: Date?
+    /// nil = decide automatically (looks like a password/token); true/false = your choice.
+    var secret: Bool?
+    /// Text recognised on an image ("" = looked, found nothing). Searchable.
+    var ocrText: String?
+    /// Last time it was pasted from history. Using something keeps it from being forgotten.
+    var usedAt: Date?
+
+    static let maxStoredText = 20_000
+    static let dots = "••••••••"
+    /// Public prefixes that say what a token is for without giving any of it away.
+    static let tokenPrefixes = ["github_pat_", "ghp_", "gho_", "ghs_", "glpat-", "sk-", "xoxb-", "xoxp-", "AKIA", "AIza", "eyJ"]
+
+    init(kind: ClipKind, fullText: String, hash: String, source: NSRunningApplication?) {
+        id = UUID()
+        date = Date()
+        pinned = false
+        self.kind = kind
+        text = ""
+        textLength = 0
+        lineCount = 0
+        self.hash = hash
+        sourceBundleID = source?.bundleIdentifier
+        sourceName = source?.localizedName
+        reps = []
+        setText(fullText)
+    }
+
+    func setText(_ full: String) {
+        text = String(full.prefix(Self.maxStoredText))
+        textLength = full.count
+        lineCount = full.isEmpty ? 0 : full.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
+    var isTextual: Bool { kind == .text || kind == .rich || kind == .link }
+
+    /// One-line description of the content.
+    var title: String {
+        switch kind {
+        case .image:
+            var t = "Image"
+            if let w = imageWidth, let h = imageHeight { t += " \(Int(w))×\(Int(h))" }
+            if let line = ocrText?.split(whereSeparator: \.isNewline).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                t += " · «\(line.prefix(60))»"
+            }
+            return t
+        case .file:
+            let names = text.split(separator: "\n").map { ($0 as NSString).lastPathComponent }
+            if names.count > 1 { return "\(names.count) files: " + names.joined(separator: ", ") }
+            return names.first.map { String($0) } ?? "File"
+        default:
+            let collapsed = text.prefix(400)
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            return collapsed.isEmpty ? "(whitespace)" : collapsed
+        }
+    }
+
+    /// Content title that never shows a secret.
+    var safeTitle: String { isSecret ? maskedText : title }
+
+    /// A hidden secret still hints at what it is: a token's public prefix (ghp_, sk-…) or its first characters.
+    /// Always the same number of dots, so the length isn't given away; short secrets show less.
+    var maskedText: String {
+        let s = text.filter { !$0.isWhitespace }
+        if let p = Self.tokenPrefixes.first(where: { s.hasPrefix($0) }) { return p + Self.dots }
+        let shown = s.count >= 10 ? 2 : s.count >= 6 ? 1 : 0
+        return String(s.prefix(shown)) + Self.dots
+    }
+
+    /// What the list shows: your name for it, or its (masked if secret) content.
+    var listTitle: String {
+        if let n = name, !n.isEmpty { return n }
+        return safeTitle
+    }
+
+    var kindLabel: String {
+        switch kind {
+        case .text: return "Text"
+        case .rich: return "Formatted text"
+        case .link: return "Link"
+        case .image: return "Image"
+        case .file: return "Files"
+        }
+    }
+
+    var isSecret: Bool { secret ?? Self.looksLikeSecret(self) }
+
+    /// Passwords and API tokens: one "word", mixed character classes, or a known token prefix.
+    /// Only hides it on screen — it is kept and pastes normally.
+    static func looksLikeSecret(_ i: ClipItem) -> Bool {
+        guard i.kind == .text || i.kind == .rich else { return false }
+        let s = i.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (8...200).contains(s.count), !s.contains(where: \.isWhitespace) else { return false }
+        if tokenPrefixes.contains(where: { s.hasPrefix($0) }) && s.count >= 16 { return true }
+        func matches(_ re: String) -> Bool { s.range(of: re, options: .regularExpression) != nil }
+        if s.contains("://") || s.hasPrefix("/") || s.hasPrefix("~") || s.hasPrefix("$") || s.contains("()") { return false }
+        if let f = s.first, "{[<(\"'".contains(f) { return false }                                   // JSON, XML, quoted
+        if s.contains("\":") || s.contains("=\"") || s.contains("</") { return false }
+        if matches(#"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$"#) { return false }                       // e-mail
+        if matches(#"^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)+$"#) { return false }                // file.ext, a.b.c
+        if matches(#"^[0-9a-fA-F]{7,40}$"#) { return false }                                  // git SHA
+        if matches(#"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#) { return false } // UUID
+        if matches(#"^[\d\s+()./:-]+$"#) { return false }                                     // numbers, dates, phones
+        if matches(#"^[\w.-]+:\d{1,5}(/.*)?$"#) { return false }                              // host:port
+        let lower = s.contains(where: \.isLowercase)
+        let upper = s.contains(where: \.isUppercase)
+        let digit = s.contains(where: \.isNumber)
+        let symbol = s.contains { !$0.isLetter && !$0.isNumber && $0 != "_" && $0 != "-" }
+        let classes = [lower, upper, digit, symbol].filter { $0 }.count
+        if classes >= 3 && s.count <= 64 && (digit || symbol) { return true }
+        if s.count >= 24 && digit && (lower || upper) && classes >= 2 && !s.contains("_") { return true }   // random-looking token
+        return false
+    }
+
+    /// Every term must match. "@idea" matches only the source app's name.
+    func matches(_ terms: [String]) -> Bool {
+        if terms.isEmpty { return true }
+        let hay = text + " " + (name ?? "") + " " + (sourceName ?? "") + " " + (ocrText ?? "")
+        let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return terms.allSatisfy { t in
+            if t.hasPrefix("@"), t.count > 1 {
+                return (sourceName ?? "").range(of: t.dropFirst(), options: opts) != nil
+            }
+            return hay.range(of: t, options: opts) != nil
+        }
+    }
+}
+
+enum Hashing {
+    static func sha(_ parts: [Data]) -> String {
+        var h = SHA256()
+        for p in parts { h.update(data: p) }
+        return h.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func text(_ s: String) -> String { sha([Data("text".utf8), Data(s.utf8)]) }
+}
