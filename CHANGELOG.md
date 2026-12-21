@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.3.0
 
 - **Selecting several items** works with search and the keyboard: the selection stays while you type or move, ⌘S selects a card, ⇧ with an arrow extends, and the button shows how many are selected.
 - **Undo Delete** lasts five minutes and survives closing history. Before, it was six seconds.
@@ -14,7 +14,7 @@
 - ⌘W and ⌘Q work in Settings. Return no longer confirms a deletion.
 - Only a real address is labelled **Email**. Fresh copies say **now**.
 - Clearer names: **Paste in Order** instead of queue, **Keep on Screen** instead of shelf.
-- **Paste Together** keeps the concealed mark when one of the clips was masked by hand. Before, only passwords Pastefin recognized itself were marked.
+- **Paste Together** keeps the concealed mark when one of the items was masked by hand. Before, only passwords Pastefin recognized itself were marked.
 - With **Only with shortcut**, an ordinary copy of a password no longer shows a message, a refused save no longer carries over to the next copy, and an image copied twice is searchable right away.
 - Search stays fast on long histories.
 - Dragging a card with several files carries all of them.
@@ -23,7 +23,7 @@
 - Lowering a storage limit works right away and says how many items it removes.
 - Text recognition uses your Mac's languages and detects others.
 - If macOS refuses clipboard access, the menu bar says so and links to the setting.
-- Editing a clip into a copy of another one merges them. A timed pause says when recording resumes.
+- Editing an item into a copy of another one merges them. A timed pause says when recording resumes.
 - `--selftest` uses default settings in memory and no longer touches yours.
 - Removed the private GitHub CLI update channel and the Mac App Store preview. Every build updates from public releases.
 
