@@ -7,38 +7,39 @@
 <meta name="description" content="Find anything you copied, pin favorites, and paste a series in order. Pastefin is a native clipboard manager for Mac with locally encrypted history.">
 <meta name="theme-color" content="#b9dfff">
 <meta property="og:title" content="Pastefin — Copy once. Paste anywhere.">
-<meta property="og:description" content="A native clipboard manager for macOS. Try the interactive demo.">
+<meta property="og:description" content="Press ⇧⌘V to find and reuse anything you copied on your Mac.">
 <meta property="og:type" content="website">
-<link rel="icon" href="icon.png">
+<link rel="icon" type="image/png" sizes="16x16" href="favicon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="stylesheet" href="style.css">
-<script src="demo.js" defer></script>
+<script src="features.js" defer></script>
 </head>
 <body>
-<svg hidden xmlns="http://www.w3.org/2000/svg"><symbol id="apple" viewBox="0 0 24 24"><path fill="currentColor" d="M17.2.7c.15 1.5-.55 3-1.5 4.1-.94 1.1-2.4 1.8-3.8 1.7-.18-1.41.56-3.01 1.52-4.03C14.41 1.4 16 .68 17.2.7ZM21.7 17.35c-.49 1.22-.95 2.08-1.68 3.15-1 1.46-2.41 3.33-4.14 3.29-1.53-.03-1.92-.99-3.98-.98-2.06.01-2.51 1.01-4.05 1-1.73-.02-3.05-1.71-4.05-3.17C1 16.55.71 11.75 2.44 9.17c1.23-1.84 3.18-2.92 5.02-2.92 1.87 0 3.04 1 4.58 1 1.5 0 2.42-1.01 4.57-1.01 1.64 0 3.37.88 4.61 2.38-4.07 2.23-3.4 8.06.48 8.73Z"/></symbol><symbol id="play" viewBox="0 0 20 20"><path fill="currentColor" d="M4 3a1.6 1.6 0 0 1 2.5-1.3l11 7a1.6 1.6 0 0 1 0 2.6l-11 7A1.6 1.6 0 0 1 4 17z"/></symbol></svg>
+<svg hidden xmlns="http://www.w3.org/2000/svg"><symbol id="apple" viewBox="0 0 24 24"><path fill="currentColor" d="M17.2.7c.15 1.5-.55 3-1.5 4.1-.94 1.1-2.4 1.8-3.8 1.7-.18-1.41.56-3.01 1.52-4.03C14.41 1.4 16 .68 17.2.7ZM21.7 17.35c-.49 1.22-.95 2.08-1.68 3.15-1 1.46-2.41 3.33-4.14 3.29-1.53-.03-1.92-.99-3.98-.98-2.06.01-2.51 1.01-4.05 1-1.73-.02-3.05-1.71-4.05-3.17C1 16.55.71 11.75 2.44 9.17c1.23-1.84 3.18-2.92 5.02-2.92 1.87 0 3.04 1 4.58 1 1.5 0 2.42-1.01 4.57-1.01 1.64 0 3.37.88 4.61 2.38-4.07 2.23-3.4 8.06.48 8.73Z"/></symbol></svg>
 <main>
 <section class="hero" id="top">
 <header class="wrap"><a href="#top" class="brand"><img src="icon.png" width="46" height="46" alt="">Pastefin</a>
 <nav aria-label="Main"><a href="#features">Features</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a></nav>
-<a class="get" href="#availability">Download <span aria-hidden="true">↓</span></a></header>
+<a class="get" href="https://github.com/akhromets/pastefin">GitHub <span aria-hidden="true">↗</span></a></header>
 <div class="wrap intro">
 <div class="copy"><h1>Copy once.<br><em>Paste anywhere.</em></h1>
-<p>Clipboard history for Mac. Find past copies, keep favorites close, and paste several items in order.</p>
-<div class="actions"><button class="cta" data-demo><svg aria-hidden="true"><use href="#play"/></svg>Watch the demo</button><a href="#features">Explore features <span aria-hidden="true">↓</span></a></div>
-<small><svg aria-hidden="true"><use href="#apple"/></svg>macOS 14+ <i></i> Apple silicon &amp; Intel</small></div>
+<p>Copy a name, then an email. Press ⇧⌘V to open your clipboard history and reuse either one.</p>
+<div class="actions"><a class="cta" href="https://github.com/akhromets/pastefin/releases/download/v2.0.0/Pastefin-2.0.0.dmg"><svg aria-hidden="true"><use href="#apple"/></svg>Download for Mac</a><a href="#features">Explore features <span aria-hidden="true">↓</span></a></div>
+<small><a href="#availability">v2.0.0 · DMG</a><i></i> macOS 14+ <i></i> Apple silicon &amp; Intel</small></div>
 <div class="window">
 <img src="history.png" alt="Pastefin history with pinned items and recent copies, including a selected appointment" fetchpriority="high">
 <div class="keys" aria-label="Shift Command V"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>V</kbd></div>
 <svg class="pointer" viewBox="0 0 55 58" aria-hidden="true"><path d="M6 4L12 48L22 36L31 53L40 48L31 31L48 30Z" fill="#13191f" stroke="white" stroke-width="4" stroke-linejoin="round"/></svg>
 </div></div></section>
 <section id="features" class="wrap block">
-<div class="heading"><span class="label">How it works</span><h2>Keep your place.</h2><p>Copy a few things, switch apps once, then paste what you need.</p></div>
+<div class="heading"><span class="label">How it works</span><h2>Copy both. Paste either.</h2><p>Copy a name, then an email address. Switch to your form once. Paste the name, then use the same email in both fields.</p></div>
 <div class="feature">
 <div><div class="tabs" role="tablist" aria-label="Workflows">
 <button role="tab" id="t0" aria-selected="true" aria-controls="story">Find a copy</button>
-<button role="tab" id="t1" aria-selected="false" aria-controls="story" tabindex="-1">Float a shelf</button>
+<button role="tab" id="t1" aria-selected="false" aria-controls="story" tabindex="-1">Keep clips handy</button>
 <button role="tab" id="t2" aria-selected="false" aria-controls="story" tabindex="-1">Paste in order</button></div>
 <div role="tabpanel" id="story" aria-labelledby="t0"><h3>That link from yesterday.</h3><p>Press ⇧⌘V and type a few words. Search by app, pin a favorite, or find text inside a screenshot with on-device recognition.</p></div>
-<button class="link" data-demo>Watch a 15-second demo <span aria-hidden="true">→</span></button></div>
+</div>
 <div id="example"><img src="history-light.png" alt="Light appearance of the Pastefin history window" loading="lazy"></div></div></section>
 <section id="privacy"><div class="wrap block">
 <svg class="lock" viewBox="0 0 52 52" fill="none" stroke="currentColor" stroke-width="3.4" aria-hidden="true"><rect x="9" y="21" width="34" height="26" rx="7"/><path d="M16 21v-7a10 10 0 0 1 20 0v7M26 31v7" stroke-linecap="round"/></svg>
@@ -54,23 +55,8 @@
 <details><summary>Is Pastefin open source?</summary><p>Yes. Pastefin is free under the MIT license. <a href="https://github.com/akhromets/pastefin">Browse the source on GitHub</a> or download the latest release below.</p></details></div></section>
 <section id="availability"><img src="icon.png" width="94" height="94" alt=""><h2>Get Pastefin for Mac.</h2>
 <p>Free and open source · macOS 14 or later</p>
-<a class="cta" href="https://github.com/akhromets/pastefin/releases/download/v1.4.0/Pastefin-1.4.0.dmg"><svg aria-hidden="true"><use href="#apple"/></svg> Download 1.4.0 · DMG</a>
-<p class="note">Locally signed. Apple hasn’t notarized this build, so macOS may block it.<br><a href="https://github.com/akhromets/pastefin/releases/tag/v1.4.0">Release notes &amp; checksums ↗</a></p></section>
+<a class="cta" href="https://github.com/akhromets/pastefin/releases/download/v2.0.0/Pastefin-2.0.0.dmg"><svg aria-hidden="true"><use href="#apple"/></svg> Download 2.0.0 · DMG</a>
+<p class="note">Locally signed. Apple hasn’t notarized this build, so macOS may block it.<br><a href="https://github.com/akhromets/pastefin/releases/tag/v2.0.0">Release notes &amp; checksums ↗</a></p></section>
 </main>
 <footer class="wrap"><a class="brand" href="#top">Pastefin</a><a href="https://github.com/akhromets/pastefin">GitHub</a><a href="privacy.html">Privacy policy</a><a href="#top">Back to top ↑</a></footer>
-<dialog aria-labelledby="title">
-<button id="close" aria-label="Close demo">×</button>
-<span class="label">Pastefin in 15 seconds</span>
-<h2 id="title">Two copies. Three pastes.</h2>
-<p id="caption" role="status"></p>
-<div class="stage">
-<div class="source"><strong>Contacts</strong><span>Mira Chen</span><span>mira@example.com</span></div>
-<div class="mini"><strong><img src="icon.png" alt="" width="24" height="24"> Pastefin shelf</strong>
-<span>Mira Chen</span><span>mira@example.com</span></div>
-<div class="destination"><strong>Event registration</strong>
-<div>Name<span>Mira Chen</span></div><div>Email<span>mira@example.com</span></div><div>Confirm email<span>mira@example.com</span></div>
-</div></div>
-<div class="player"><button id="back">← Back</button><button id="toggle">Pause</button><button id="next">Next →</button></div>
-<small>Auto-paste enabled in this example. Your clipboard stays untouched.</small>
-</dialog>
 </body></html>

@@ -1,0 +1,29 @@
+const tabs = [...document.querySelectorAll('[role=tab]')];
+const story = document.querySelector('#story');
+const example = document.querySelector('#example img');
+const workflows = [
+  [story.querySelector('h3').textContent, story.querySelector('p').textContent, 'history-light.png', example.alt],
+  ['Keep a few clips in reach.', 'Select up to nine items and open a small floating window. Click or drag a clip into another app. The shelf stays put as you switch windows.', 'shelf.png', 'Floating shelf with four selected clips'],
+  ['One shortcut, one field at a time.', 'Choose Paste in Order and select clips in the order you need them. Press ⌘V for each next field. This workflow requires Accessibility permission.', 'sequence.png', 'A name, email address and link numbered in paste order']
+];
+tabs.forEach((button, index) => {
+  button.onclick = () => {
+    tabs.forEach(tab => {
+      tab.setAttribute('aria-selected', tab === button);
+      tab.tabIndex = tab === button ? 0 : -1;
+    });
+    story.setAttribute('aria-labelledby', button.id);
+    const [heading, body, src, alt] = workflows[index];
+    story.querySelector('h3').textContent = heading;
+    story.querySelector('p').textContent = body;
+    example.src = src;
+    example.alt = alt;
+  };
+  button.onkeydown = event => {
+    const target = {ArrowLeft:(index+2)%3, ArrowRight:(index+1)%3, Home:0, End:2}[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    tabs[target].focus();
+    tabs[target].click();
+  };
+});
