@@ -207,7 +207,7 @@ final class Shelf: NSObject {
             row.actionText = paster.canAutoPaste ? "Click to paste" : "Click to copy"
             row.symbol = clip.visual.symbol
             row.accent = clip.visual.color
-            if clip.kind == .image && !clip.isSecret { row.thumbnail = store.image(clip) }
+            if clip.kind == .image && !clip.isSecret { row.thumbnail = store.thumbnail(clip) }
             row.setAccessibilityHelp(row.actionText)
             row.setAccessibilityLabel(clip.listTitle)
             surface.addSubview(row)

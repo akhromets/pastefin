@@ -61,7 +61,7 @@ enum Release {
             defer { response.done.signal() }
             if let error { response.result = .failure(error); return }
             guard let http = reply as? HTTPURLResponse, http.statusCode == 200,
-                  http.url?.scheme == "https", let data else {
+                  http.url?.scheme == "https", let data, data.count <= 64 << 20 else {
                 response.result = .failure(Failure("Couldn’t fetch a public release from GitHub."))
                 return
             }
@@ -255,6 +255,10 @@ final class Updater: NSObject {
     private func offer(_ tag: String) {
         let app = Bundle.main.bundleURL
         let parent = app.deletingLastPathComponent()
+        if app.resolvingSymlinksInPath().path.contains("/Cellar/") {
+            alert("Update with Homebrew", "Pastefin \(tag) is available. Run brew upgrade akhromets/tap/pastefin in Terminal, then reopen Pastefin.")
+            return
+        }
         let userApps = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
         guard [userApps.path, "/Applications"].contains(parent.path),
               FileManager.default.isWritableFile(atPath: parent.path) else {
@@ -262,7 +266,7 @@ final class Updater: NSObject {
             return
         }
         guard app.path == parent.appendingPathComponent("Pastefin.app").path else {
-            alert("Install Pastefin first", "Run ./build.sh --install from your checkout.")
+            alert("Rename the app to Pastefin.app", "Updates replace Pastefin.app in \(parent.lastPathComponent). Rename this copy, open it again and check for updates.")
             return
         }
         guard alert("Install Pastefin \(tag)?", "Installed version \(Release.current). Save any snippet edits first. Pastefin will verify the download and restart.", action: "Install and Restart") else { return }
@@ -283,6 +287,8 @@ final class Updater: NSObject {
                     launcher.arguments = ["-c", #"while kill -0 "$1" 2>/dev/null; do sleep .2; done; exec /usr/bin/open "$2""#, "restart", String(getpid()), app.path]
                     do { try launcher.run() }
                     catch { try Release.swap(candidate, app); throw error }
+                    // The deferred cleanup never runs once the app quits: remove the old copy now.
+                    try? FileManager.default.removeItem(at: folder)
                     NSApp.terminate(nil)
                 } catch {
                     self.busy = nil

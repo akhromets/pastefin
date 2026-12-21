@@ -74,7 +74,8 @@ final class QueueController {
             }
             return
         } else if preset.isEmpty {
-            HUD.show("Queue: copy things in order", detail: "Then each ⌘V pastes the next · \(Settings.shared.queueHotKey.display) to cancel", duration: 2.6)
+            let cancel = Settings.shared.queueHotKey.map { "\($0.display) to cancel" } ?? "Cancel from the Pastefin menu"
+            HUD.show("Queue: copy things in order", detail: "Then each ⌘V pastes the next · " + cancel, duration: 2.6)
         } else {
             HUD.show("\(preset.count) in queue", detail: "Each ⌘V pastes the next", duration: 2.2)
         }
@@ -98,6 +99,8 @@ final class QueueController {
         HUD.show("Back one item", detail: "Next ⌘V: " + items[cursor].listTitle)
     }
 
+    private var lastCapture = Date.distantPast
+
     func stop() {
         isActive = false
         items = []
@@ -111,8 +114,11 @@ final class QueueController {
     /// Monitor callback: a new copy happened.
     func captured(_ item: ClipItem) {
         guard isActive else { return }
-        // Accidental double ⌘C of the same thing is not a second entry.
-        if Settings.shared.doubleCopyPins && items.count > cursor && items.last === item { return }
+        // A quick double ⌘C of the same thing is one entry; copying it again later is a deliberate repeat.
+        let now = Date()
+        defer { lastCapture = now }
+        if Settings.shared.doubleCopyPins && items.count > cursor && items.last === item
+            && now.timeIntervalSince(lastCapture) < DoubleCopyDetector.window { return }
         items.append(item)
         touch()
         HUD.show("In queue: \(remaining)", detail: item.safeTitle, duration: 1.1)

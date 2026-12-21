@@ -10,10 +10,13 @@ if [[ "${1:-}" == --publish ]]; then
   [[ "$(git ls-remote https://github.com/akhromets/pastefin.git refs/heads/main | cut -f1)" == "$commit" ]] ||
     { echo "Release from the pushed main commit."; exit 1; }
 elif (( $# )); then
-  echo "Usage: ./tools/release.sh [--publish]"
+  echo "Usage: [PASTEFIN_PRIVATE=1] ./tools/release.sh [--publish]"
   exit 2
 fi
 ./build.sh --release
+channel=public
+[[ "${PASTEFIN_PRIVATE:-0}" == 1 ]] && channel="private (GitHub CLI)"
+echo "Update channel: $channel"
 assets=("build/Pastefin-$version.dmg" "build/Pastefin-$version.zip" "build/Pastefin-$version.zip.sig")
 (cd build && shasum -a 256 "Pastefin-$version.dmg" "Pastefin-$version.zip" "Pastefin-$version.zip.sig" > SHA256SUMS.txt)
 assets+=(build/SHA256SUMS.txt)

@@ -5,13 +5,16 @@ import UniformTypeIdentifiers
 
 /// Button that records a key combination when clicked.
 final class HotKeyRecorder: NSButton {
-    var spec: HotKeySpec { didSet { updateTitle() } }
-    var onChange: ((HotKeySpec) -> Void)?
+    var spec: HotKeySpec? { didSet { updateTitle() } }
+    var onChange: ((HotKeySpec?) -> Void)?
     var onRecording: ((Bool) -> Void)?
+    /// An optional shortcut can be cleared with ⌫ while recording.
+    private let optional: Bool
     private var monitor: Any?
 
-    init(spec: HotKeySpec) {
+    init(spec: HotKeySpec?, optional: Bool = false) {
         self.spec = spec
+        self.optional = optional
         super.init(frame: .zero)
         bezelStyle = .rounded
         target = self
@@ -21,7 +24,7 @@ final class HotKeyRecorder: NSButton {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private func updateTitle() { title = spec.display }
+    private func updateTitle() { title = spec?.display ?? "None" }
 
     @objc private func startRecording() {
         guard monitor == nil else { return }
@@ -32,6 +35,10 @@ final class HotKeyRecorder: NSButton {
             let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if e.keyCode == UInt16(kVK_Escape) { self.finish(nil); return nil }
             let mods = HotKeySpec.carbonModifiers(from: flags)
+            if self.optional, mods == 0, [kVK_Delete, kVK_ForwardDelete].contains(Int(e.keyCode)) {
+                self.finish(nil, clear: true)
+                return nil
+            }
             // Require ⌘, ⌃ or ⌥ so a plain letter never becomes a global hotkey.
             guard mods & UInt32(cmdKey | controlKey | optionKey) != 0 else { NSSound.beep(); return nil }
             self.finish(HotKeySpec(keyCode: UInt32(e.keyCode), modifiers: mods))
@@ -43,10 +50,10 @@ final class HotKeyRecorder: NSButton {
         if monitor != nil { finish(nil) }
     }
 
-    private func finish(_ new: HotKeySpec?) {
+    private func finish(_ new: HotKeySpec?, clear: Bool = false) {
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
-        if let new { spec = new; onChange?(new) } else { updateTitle() }
+        if new != nil || clear { spec = new; onChange?(new) } else { updateTitle() }
         onRecording?(false)
     }
 }
@@ -55,7 +62,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     private let app: AppDelegate
     private var historyRecorder: HotKeyRecorder!
     private var queueRecorder: HotKeyRecorder!
+    private let clearQueueKey = NSButton()
+    private let recordMode = NSPopUpButton()
+    private var saveRecorder: HotKeyRecorder!
+    private var saveRow: NSView!
     private let hotKeyStatus = NSTextField(labelWithString: "")
+    private let saveStatus = NSTextField(labelWithString: "")
     private let autoPaste = NSSwitch()
     private let plain = NSSwitch()
     private let restore = NSSwitch()
@@ -111,6 +123,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     private func stopRecording() {
         historyRecorder.cancelRecording()
         queueRecorder.cancelRecording()
+        saveRecorder.cancelRecording()
     }
 
     func windowDidResignKey(_ notification: Notification) { stopRecording() }
@@ -141,7 +154,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         doubleCopy.state = Settings.shared.doubleCopyPins ? .on : .off
         historyRecorder.spec = Settings.shared.historyHotKey
         queueRecorder.spec = Settings.shared.queueHotKey
+        clearQueueKey.isHidden = Settings.shared.queueHotKey == nil
+        recordMode.selectItem(withTag: Settings.shared.recordOnlyWithShortcut ? 1 : 0)
+        saveRecorder.spec = Settings.shared.saveHotKey
+        saveRow.isHidden = !Settings.shared.recordOnlyWithShortcut
         hotKeyStatus.stringValue = app.hotKeyOK.history && app.hotKeyOK.queue ? "" : "That shortcut is taken — pick another"
+        saveStatus.stringValue = app.hotKeyOK.save ? "" : "That shortcut is taken — pick another"
+        saveStatus.isHidden = saveStatus.stringValue.isEmpty
         hotKeyStatus.isHidden = hotKeyStatus.stringValue.isEmpty
         if !sections.isEmpty && window?.toolbar?.selectedItemIdentifier == identifiers.first { displaySection(0) }
         reloadApps()
@@ -150,7 +169,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func refreshAccess() {
         let trusted = Paster.isTrusted
-        status.stringValue = trusted && Settings.shared.autoPaste ? "Click a row to paste directly into the active app." : "Click a row to copy, then press ⌘V in your app."
+        status.stringValue = trusted && Settings.shared.autoPaste ? "Click a clip to paste it into the active app." : "Click a clip to copy it, then press ⌘V in your app."
         restore.isEnabled = trusted && Settings.shared.autoPaste
         let hide = trusted || !Settings.shared.autoPaste
         guard accessRow.isHidden != hide else { return }
@@ -288,6 +307,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     #endif
     // MARK: - Actions
 
+    @objc private func clearQueueShortcut() {
+        queueRecorder.cancelRecording()
+        saveRecorder.cancelRecording()
+        Settings.shared.queueHotKey = nil
+        app.registerHotKeys()
+        refresh()
+    }
+    @objc private func changeRecordMode() {
+        Settings.shared.recordOnlyWithShortcut = recordMode.selectedTag() == 1
+        app.registerHotKeys()
+        refresh()
+    }
     @objc private func toggleAutoPaste() { Settings.shared.autoPaste = autoPaste.state == .on; refreshAccess() }
     @objc private func togglePlain() { Settings.shared.plainByDefault = plain.state == .on }
     @objc private func toggleRestore() { Settings.shared.restoreClipboard = restore.state == .on }
@@ -389,18 +420,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func build() {
         historyRecorder = HotKeyRecorder(spec: Settings.shared.historyHotKey)
-        queueRecorder = HotKeyRecorder(spec: Settings.shared.queueHotKey)
+        queueRecorder = HotKeyRecorder(spec: Settings.shared.queueHotKey, optional: true)
         historyRecorder.onRecording = { [weak self] recording in
-            if recording { self?.queueRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
+            if recording { self?.queueRecorder.cancelRecording(); self?.saveRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
             else { self?.app.registerHotKeys() }
         }
         queueRecorder.onRecording = { [weak self] recording in
-            if recording { self?.historyRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
+            if recording { self?.historyRecorder.cancelRecording(); self?.saveRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
             else { self?.app.registerHotKeys() }
         }
-        historyRecorder.onChange = { [weak self] s in Settings.shared.historyHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
+        historyRecorder.onChange = { [weak self] s in
+            guard let s else { return }
+            Settings.shared.historyHotKey = s; self?.app.registerHotKeys(); self?.refresh()
+        }
         queueRecorder.onChange = { [weak self] s in Settings.shared.queueHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
-        queueRecorder.toolTip = "Optional: start a queue up front. In History, ⌘-click clips and press ⇧↩ to paste in order."
+        queueRecorder.toolTip = "Optional: start a queue before copying. Click, then press a shortcut; ⌫ clears it. In History, select clips and click Paste in Order."
+        clearQueueKey.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Remove shortcut")
+        clearQueueKey.isBordered = false
+        clearQueueKey.contentTintColor = .tertiaryLabelColor
+        clearQueueKey.toolTip = "Remove this shortcut"
+        clearQueueKey.target = self
+        clearQueueKey.action = #selector(clearQueueShortcut)
         hotKeyStatus.textColor = .systemRed
         hotKeyStatus.font = .systemFont(ofSize: 11)
 
@@ -443,6 +483,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         doubleCopy.target = self; doubleCopy.action = #selector(toggleDoubleCopy)
         doubleCopy.toolTip = "Copy the same thing twice in a row to keep it pinned"
         let clearBtn = NSButton(title: "Clear History…", target: self, action: #selector(clearHistory))
+        for (title, tag) in [("Every copy", 0), ("Only with shortcut", 1)] {
+            recordMode.addItem(withTitle: title)
+            recordMode.lastItem?.tag = tag
+        }
+        recordMode.target = self; recordMode.action = #selector(changeRecordMode)
+        recordMode.toolTip = "Only with shortcut: ⌘C stays an ordinary clipboard, and only what you save goes into history"
+        saveRecorder = HotKeyRecorder(spec: Settings.shared.saveHotKey)
+        saveRecorder.onRecording = { [weak self] recording in
+            if recording { self?.historyRecorder.cancelRecording(); self?.queueRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
+            else { self?.app.registerHotKeys() }
+        }
+        saveRecorder.onChange = { [weak self] s in
+            guard let s else { return }
+            Settings.shared.saveHotKey = s; self?.app.registerHotKeys(); self?.refresh()
+        }
+        saveRecorder.toolTip = "Copies the selection and saves it. Some apps use ⇧⌘C themselves; pick another shortcut if it clashes."
+        saveStatus.textColor = .systemRed
+        saveStatus.font = .systemFont(ofSize: 11)
 
         let col = NSTableColumn(identifier: .init("app"))
         col.width = 440
@@ -517,7 +575,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     #if !STORE
         let general = page([
             group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
-            group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop a paste queue", queueRecorder), hotKeyStatus]),
+            group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop a paste queue", NSStackView(views: [clearQueueKey, queueRecorder])), hotKeyStatus]),
             group("Pasting", [row("Paste automatically", autoPaste), status, accessRow,
                               row("Paste text without formatting", plain), row("Restore the clipboard after pasting", restore),
                               text("Leave this off to paste the same item again with ⌘V.", note: true)])
@@ -529,7 +587,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             group("Pasting", [status, row("Paste text without formatting", plain)])
         ])
     #endif
+        #if STORE
+        let recording = group("Recording", [row("Record", recordMode),
+            text("Only with shortcut: keep a copy with Save Clipboard to History.", note: true)])
+        saveRow = NSView()
+        #else
+        saveRow = row("Copy and save", saveRecorder)
+        let recordNote = NSTextField(wrappingLabelWithString: "With Only with shortcut, ⌘C stays an ordinary clipboard. Copy and save with the shortcut, or choose Save Clipboard to History in the menu. Copying the same thing twice still pins it.")
+        recordNote.font = .systemFont(ofSize: 12)
+        recordNote.textColor = .secondaryLabelColor
+        recordNote.preferredMaxLayoutWidth = 430
+        let recording = group("Recording", [row("Record", recordMode), saveRow, saveStatus, recordNote])
+        #endif
         let history = page([
+            recording,
             group("Storage", [row("History size", limit), row("Remove unused items", forget), row("Disk space", diskLimit),
                               text("Pinned items are exempt from these limits.", note: true)]),
             group("Clear History", [row("Remove all unpinned items", clearBtn),

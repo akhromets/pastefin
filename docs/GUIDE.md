@@ -4,7 +4,9 @@
 
 ## First launch
 
-Version 1.4.0 records on launch. In 2.0, choose **Start Clipboard History** to save future copies. **Not Now** keeps capture off, including after a restart. You can start later from the menu bar. The Store preview uses manual ⌘V. Automatic paste, sequences and GitHub updates below apply to direct builds.
+If you installed from the DMG, macOS blocks the first launch because the app is not notarized. Open Pastefin once, then go to **System Settings → Privacy & Security**, scroll to the message about Pastefin, click **Open Anyway** and confirm.
+
+Choose **Start Clipboard History** to save future copies. **Not Now** keeps capture off, including after a restart. You can start later from the menu bar. The Store preview uses manual ⌘V. Automatic paste, sequences and GitHub updates below apply to direct builds.
 
 ## The history window
 
@@ -26,7 +28,7 @@ Drag the header to move it. Click a card to paste into the active window, or dra
 
 ## Paste in order
 
-Select multiple cards and press **⇧Return**. With auto-paste on, Pastefin inserts the first item immediately. Otherwise press **⌘V** for the first item too. Each **⌘V** advances once. The menu bar lets you skip, go back or cancel.
+Select multiple cards, then click **Paste in Order** or press **⇧Return**. With auto-paste on, Pastefin inserts the first item immediately. Otherwise press **⌘V** for the first item too. Each **⌘V** advances once. The menu bar lets you skip, go back or cancel.
 
 For repeated copies such as A → B → A, right-click one card and choose **Paste in Order** when available. Pick a count and review the sequence. Pastefin remembers up to nine recent copy events in memory. Pauses and excluded copies break the sequence.
 
@@ -61,8 +63,8 @@ Right-click an image → **Paste Text from Image** or **Copy Text from Image**.
 
 Open **Settings…** from the Pastefin menu in the menu bar.
 
-- **General** controls startup, double-copy pinning, shortcuts and pasting. Check the message under **Paste automatically** to see whether a click pastes directly or copies to the clipboard.
-- **History** controls storage limits and expiration. Clearing history keeps pinned items.
+- **General** controls startup, double-copy pinning, shortcuts and pasting. A global shortcut to start or stop a paste queue is unset by default. Assign one under **Keyboard Shortcuts** if you want it. Check the message under **Paste automatically** to see whether a click pastes directly or copies to the clipboard.
+- **History** controls what is recorded, storage limits and expiration. **Record: Every copy** keeps everything you copy. **Only with shortcut** keeps only what you save with **⇧⌘C** (changeable) or **Save Clipboard to History** in the menu; ⌘C stays an ordinary clipboard and copying twice still pins. Clearing history keeps pinned items.
 - **Privacy** controls which new copies Pastefin skips. Use **+** to ignore an app and **−** to resume recording from it.
 
 - **Updates** (private builds only) selects a saved GitHub CLI login for private release checks and downloads. The default follows the active account. Pick a specific login to keep Pastefin independent of account switches in Terminal. Click **Test Access** to check repository access. Only the login name is saved by Pastefin.

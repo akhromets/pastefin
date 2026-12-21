@@ -28,11 +28,20 @@ final class HistoryStore {
     private var cipher: HistoryCipher?
     private var encryptedMarker: URL { directory.appendingPathComponent(".encrypted-v1") }
 
+    /// CLIPSTACK_DATA_DIR isolates history in development builds only: a release never
+    /// lets an environment variable move your history somewhere else.
+    #if DEBUG
+    private static let developmentDirectory = ProcessInfo.processInfo.environment["CLIPSTACK_DATA_DIR"]
+        .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    #else
+    private static let developmentDirectory: URL? = nil
+    #endif
+
     init(directory: URL? = nil, testCipher: HistoryCipher? = nil) {
         if let d = directory {
             self.directory = d
-        } else if let env = ProcessInfo.processInfo.environment["CLIPSTACK_DATA_DIR"], !env.isEmpty {
-            self.directory = URL(fileURLWithPath: env, isDirectory: true)
+        } else if let dev = Self.developmentDirectory {
+            self.directory = dev
         } else {
             let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             self.directory = base.appendingPathComponent("Clipstack", isDirectory: true)
@@ -126,6 +135,27 @@ final class HistoryStore {
             }
         }
         return nil
+    }
+
+    /// A small copy for tiles and the shelf. Decrypting and decoding the full image on every
+    /// redraw stalls the panel; the key changes whenever the item's data does.
+    private let thumbnails = NSCache<NSString, NSImage>()
+
+    func thumbnail(_ item: ClipItem, maxSide: CGFloat = 360) -> NSImage? {
+        let key = (item.id.uuidString + (item.reps.first?.file ?? "")) as NSString
+        if let cached = thumbnails.object(forKey: key) { return cached }
+        guard let full = image(item) else { return nil }
+        let size = full.size
+        let scale = min(1, maxSide / max(size.width, size.height, 1))
+        let target = NSSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+        var result = full
+        if scale < 1, let rep = full.bitmapImageRepresentation(size: target) {
+            // Rendered once here, so later drawing never touches the full image.
+            result = NSImage(size: target)
+            result.addRepresentation(rep)
+        }
+        thumbnails.setObject(result, forKey: key)
+        return result
     }
 
     // MARK: - Mutations
@@ -288,8 +318,20 @@ final class HistoryStore {
     func undoRemove() -> [ClipItem] {
         guard !undoStash.isEmpty else { return [] }
         let before = items
-        for (item, index) in undoStash { items.insert(item, at: min(index, items.count)) }
+        // Copied again since the delete: put the original (with its pin and name) where the new
+        // copy is and drop the copy, so there's never a twin.
+        var twins: [ClipItem] = []
+        for (item, index) in undoStash {
+            if let at = items.firstIndex(where: { $0.hash == item.hash }) {
+                twins.append(items[at])
+                item.date = max(item.date, items[at].date)
+                items[at] = item
+            } else {
+                items.insert(item, at: min(index, items.count))
+            }
+        }
         guard saveNow() else { items = before; return [] }
+        twins.forEach(deleteBlobs)
         let back = undoStash.map(\.0)
         undoStash = []
         notify()
@@ -297,12 +339,14 @@ final class HistoryStore {
     }
 
     func purgeUndo() {
+        if !undoStash.isEmpty { thumbnails.removeAllObjects() }
         for (item, _) in undoStash { deleteBlobs(item) }
         undoStash = []
     }
 
     func clear(keepPinned: Bool = true) {
         purgeUndo()
+        thumbnails.removeAllObjects()
         let before = items
         items.removeAll { !(keepPinned && $0.pinned) }
         guard saveNow() else { items = before; return }
@@ -419,17 +463,16 @@ final class HistoryStore {
         defer { if !committed { for file in staged { try? FileManager.default.removeItem(at: file) } } }
         for item in items {
             let dir = blobs.appendingPathComponent(item.id.uuidString)
-            guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+            guard (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true else {
                 throw HistoryCipher.Failure.invalidFile
             }
-            item.reps = try item.reps.map { rep in
+            item.reps = try item.reps.compactMap { rep in
                 guard rep.file.hasSuffix(".bin"), !rep.file.contains("/") else { throw HistoryCipher.Failure.invalidFile }
                 let old = dir.appendingPathComponent(rep.file)
-                guard try old.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                    throw HistoryCipher.Failure.invalidFile
-                }
-                let data = try Data(contentsOf: old)
-                guard data.count == rep.size else { throw HistoryCipher.Failure.invalidFile }
+                // Older versions could quit between rewriting a blob and saving the index.
+                // A missing or stale file costs that one format, never the whole history.
+                guard (try? old.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                      let data = try? Data(contentsOf: old) else { return nil }
                 let name = UUID().uuidString + ".bin"
                 let new = dir.appendingPathComponent(name)
                 let context = HistoryCipher.blob(item.id, name)
@@ -439,9 +482,11 @@ final class HistoryStore {
                 guard try vault.open(Data(contentsOf: new), context: context) == data else {
                     throw HistoryCipher.Failure.invalidFile
                 }
-                return Representation(item: rep.item, type: rep.type, file: name, size: rep.size)
+                return Representation(item: rep.item, type: rep.type, file: name, size: data.count)
             }
         }
+        // Text keeps its stored copy; an image or file with nothing left can't be pasted.
+        items.removeAll { $0.reps.isEmpty && !$0.isTextual }
         guard saveNow() else { throw HistoryCipher.Failure.invalidFile }
         committed = true
     }
@@ -507,5 +552,19 @@ final class HistoryStore {
         }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: indexURL.path)
         return true
+    }
+}
+
+private extension NSImage {
+    func bitmapImageRepresentation(size: NSSize) -> NSBitmapImageRep? {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
+        return rep
     }
 }

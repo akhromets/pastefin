@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Builds Pastefin.app into ./build. Usage: ./build.sh [--install|--release|--public|--store|--sandbox]
 #   --install  copies the app to ~/Applications and launches it.
+#   --release  universal, signed public-channel release (PASTEFIN_PRIVATE=1 for the GitHub CLI channel).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -29,14 +30,16 @@ else
   flags=(-c release)
   if [[ "${1:-}" == "--release" ]]; then
     flags+=(--arch arm64 --arch x86_64)
-    if [[ "${PASTEFIN_PUBLIC:-0}" == 1 ]]; then
-      [[ -f .signing/update.key ]] || { echo "Missing release key"; exit 1; }
+    # Releases use the public update channel unless you opt into the private GitHub CLI one.
+    if [[ "${PASTEFIN_PRIVATE:-0}" != 1 ]]; then
+      [[ -f .signing/update.key ]] || { echo "Missing release key. Use the original signing checkout."; exit 1; }
       flags+=(-Xswiftc -DPUBLIC_RELEASE)
     fi
   fi
   UPDATE_KEY=$(umask 077; swift tools/sign-update.swift)
-  if [[ "${PASTEFIN_PUBLIC:-0}" == 1 && "$UPDATE_KEY" != "$(cat tools/update-public-key.txt)" ]]; then
-    echo "Release key mismatch"; exit 1
+  # Every release must be signed with the key installed copies trust, whatever the channel.
+  if [[ "${1:-}" == "--release" && "$UPDATE_KEY" != "$(cat tools/update-public-key.txt)" ]]; then
+    echo "Release key mismatch: this checkout's .signing/update.key is not the published one"; exit 1
   fi
 fi
 swift build "${flags[@]}"
@@ -83,13 +86,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 if [[ "${1:-}" == "--sandbox" || "${1:-}" == "--store" ]]; then
-  codesign --force --sign - --entitlements tools/Sandbox.entitlements "$APP"
+  codesign --force --options runtime --sign - --entitlements tools/Sandbox.entitlements "$APP"
   codesign --verify --strict --deep "$APP"
   echo "Built $APP"
   exit 0
 fi
 if [[ "${1:-}" == "--public" ]]; then
-  codesign --force --sign - "$APP"
+  codesign --force --options runtime --sign - "$APP"
   codesign --verify --strict --deep "$APP"
   echo "Built $APP for local testing only"
   exit 0
@@ -130,9 +133,9 @@ CNF
   local legacy=()
   openssl pkcs12 -help 2>&1 | grep -q -- '-legacy' && legacy=(-legacy)
   openssl pkcs12 -export "${legacy[@]}" -inkey "$SIGN_DIR/key.pem" -in "$SIGN_DIR/cert.pem" \
-    -out "$SIGN_DIR/id.p12" -passout pass:$KC_PW -name "$CERT_NAME"
+    -out "$SIGN_DIR/id.p12" -passout "pass:$KC_PW" -name "$CERT_NAME"
   security create-keychain -p "$KC_PW" "$KC"
-  security set-keychain-settings "$KC"
+  security set-keychain-settings -lut 300 "$KC"
   security unlock-keychain -p "$KC_PW" "$KC"
   security import "$SIGN_DIR/id.p12" -k "$KC" -P "$KC_PW" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PW" "$KC" >/dev/null 2>&1
@@ -145,14 +148,20 @@ sign_stable() {
   {
     [[ -f "$KC" ]] || make_identity || return 1
     security unlock-keychain -p "$KC_PW" "$KC" || return 1
+    # Lock after 5 minutes and on sleep, also for keychains made by older versions.
+    security set-keychain-settings -lut 300 "$KC"
     local hash
     hash=$(security find-identity -p codesigning "$KC" | awk -v n="\"$CERT_NAME\"" '$0 ~ n {print $2; exit}')
     [[ -n "$hash" ]] || return 1
     # codesign only finds identities in the search list: add our keychain for this one call, then restore.
     security list-keychains -d user -s "${orig[@]}" "$KC"
-    codesign --force --sign "$hash" --identifier "$BUNDLE_ID" "$APP"
+    # Hardened runtime: no injected libraries, so nothing can borrow this signature
+    # to read the history key from the Keychain.
+    codesign --force --options runtime --sign "$hash" --identifier "$BUNDLE_ID" "$APP"
   } always {
     security list-keychains -d user -s "${orig[@]}"
+    # Don't leave the signing key usable after the build.
+    [[ -f "$KC" ]] && security lock-keychain "$KC"
   }
 }
 
@@ -163,7 +172,7 @@ elif [[ "${1:-}" == "--release" ]]; then
   exit 1
 else
   echo "Stable signing failed, using ad-hoc (Accessibility may need re-enabling after updates)"
-  codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
+  codesign --force --options runtime --sign - --identifier "$BUNDLE_ID" "$APP"
 fi
 echo "Built $APP"
 

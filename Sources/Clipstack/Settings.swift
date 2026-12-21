@@ -64,6 +64,17 @@ final class Settings {
     }
 
     /// ⌘C twice in a row pins what you copied.
+    /// Off: every copy goes into history. On: only copies made with the save shortcut
+    /// (or Save Clipboard in the menu) do; ⌘C stays an ordinary clipboard.
+    var recordOnlyWithShortcut: Bool {
+        get { d.bool(forKey: "recordOnlyWithShortcut") }
+        set { d.set(newValue, forKey: "recordOnlyWithShortcut") }
+    }
+    var saveHotKey: HotKeySpec {
+        get { load("saveHotKey") ?? HotKeySpec(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | shiftKey)) }
+        set { save(newValue, "saveHotKey") }
+    }
+
     var doubleCopyPins: Bool {
         get { d.object(forKey: "doubleCopyPins") as? Bool ?? true }
         set { d.set(newValue, forKey: "doubleCopyPins") }
@@ -108,9 +119,11 @@ final class Settings {
         get { load("historyHotKey") ?? HotKeySpec(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey)) }
         set { save(newValue, "historyHotKey") }
     }
-    var queueHotKey: HotKeySpec {
-        get { load("queueHotKey") ?? HotKeySpec(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | controlKey)) }
-        set { save(newValue, "queueHotKey") }
+    /// Optional and unset by default: copying never needs arming, and a global shortcut
+    /// shouldn't take a common key combination nobody asked for.
+    var queueHotKey: HotKeySpec? {
+        get { load("queueHotKey") }
+        set { if let newValue { save(newValue, "queueHotKey") } else { d.removeObject(forKey: "queueHotKey") } }
     }
 
     private func load(_ key: String) -> HotKeySpec? {
@@ -165,4 +178,5 @@ enum KeyNames {
     }
 
     static var pasteKeyCode: CGKeyCode { keyCode(for: "v", fallback: CGKeyCode(kVK_ANSI_V)) }
+    static var copyKeyCode: CGKeyCode { keyCode(for: "c", fallback: CGKeyCode(kVK_ANSI_C)) }
 }

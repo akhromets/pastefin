@@ -3,15 +3,17 @@ import AppKit
 /// Snapshot before the non-activating history panel takes keyboard focus.
 struct PasteTarget: Equatable {
     let pid: pid_t
-    let window: CGWindowID
+    /// The app's front document window. Nil when it has none, e.g. the Finder desktop,
+    /// a launcher panel or a menu bar popover: those are still valid targets.
+    let window: CGWindowID?
 
     static var current: Self? {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid(),
-              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-              let front = list.first(where: {
-                  $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0
-              }), let window = front[kCGWindowNumber as String] as? CGWindowID else { return nil }
-        return Self(pid: pid, window: window)
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return nil }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let front = list.first {
+            $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0
+        }
+        return Self(pid: pid, window: front?[kCGWindowNumber as String] as? CGWindowID)
     }
 
     func permits(_ active: Self?, expected: Int, actual: Int) -> Bool {
@@ -39,13 +41,18 @@ final class Paster {
     static var isTrusted: Bool { false }
     #endif
     var canAutoPaste: Bool { monitor.pb == .general && Settings.shared.autoPaste && Self.isTrusted }
+    /// Auto-paste needs somewhere to paste. Without a target (Pastefin itself was in front)
+    /// the item just stays on the clipboard.
+    private var willAutoPaste: Bool { canAutoPaste && target != nil }
     private var pendingRestore: (change: Int, items: [NSPasteboardItem])?
 
     /// Puts the item on the pasteboard with all its original formats (or only plain text).
     func write(_ item: ClipItem, plain: Bool) {
+        // Copying or pasting it again counts as use, so short memory keeps it.
+        store.markUsed(item)
         let isText = item.kind == .text || item.kind == .rich || item.kind == .link
         if (plain && isText) || item.reps.isEmpty {
-            writeText(store.fullText(item))
+            writeText(store.fullText(item), sensitive: item.isSecret)
             return
         }
         var byIndex: [Int: NSPasteboardItem] = [:]
@@ -56,30 +63,34 @@ final class Paster {
             byIndex[rep.item] = pbi
         }
         let pbItems = byIndex.keys.sorted().compactMap { byIndex[$0] }
-        if pbItems.isEmpty { writeText(store.fullText(item)); return }
-        pbItems[0].setData(Data(), forType: PasteboardMonitor.ownMarker)
+        if pbItems.isEmpty { writeText(store.fullText(item), sensitive: item.isSecret); return }
+        put(pbItems, sensitive: item.isSecret)
+    }
+
+    func writeText(_ s: String, sensitive: Bool = false) {
+        let pbi = NSPasteboardItem()
+        pbi.setString(s, forType: .string)
+        put([pbi], sensitive: sensitive || ClipItem.sensitiveText(s))
+    }
+
+    /// Secrets go out the way password managers write them: marked concealed and kept
+    /// on this Mac, so other clipboard tools and Universal Clipboard leave them alone.
+    private func put(_ items: [NSPasteboardItem], sensitive: Bool) {
+        items[0].setData(Data(), forType: PasteboardMonitor.ownMarker)
+        if sensitive { items[0].setData(Data(), forType: Self.concealed) }
         let pb = monitor.pb
-        pb.clearContents()
-        pb.writeObjects(pbItems)
+        if sensitive { pb.prepareForNewContents(with: .currentHostOnly) } else { pb.clearContents() }
+        pb.writeObjects(items)
         monitor.noteOwnWrite()
     }
 
-    func writeText(_ s: String) {
-        let pbi = NSPasteboardItem()
-        pbi.setString(s, forType: .string)
-        pbi.setData(Data(), forType: PasteboardMonitor.ownMarker)
-        let pb = monitor.pb
-        pb.clearContents()
-        pb.writeObjects([pbi])
-        monitor.noteOwnWrite()
-    }
+    static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
 
     /// Write, then paste into the frontmost app, or tell the user to press ⌘V.
     func paste(_ item: ClipItem, plain: Bool) {
         // No reordering: positions stay put, so pasting several in a row (⌘3, ⌘2, ⌘1) stays predictable.
         let previous = snapshotForRestore(sensitive: item.isSecret)
         write(item, plain: plain)
-        store.markUsed(item)
         finishPaste(restoring: previous)
     }
 
@@ -91,7 +102,7 @@ final class Paster {
 
     /// What was on the clipboard before a paste from history, to put it back afterwards.
     private func snapshotForRestore(sensitive: Bool) -> [NSPasteboardItem]? {
-        guard canAutoPaste, sensitive || Settings.shared.restoreClipboard else { return nil }
+        guard willAutoPaste, sensitive || Settings.shared.restoreClipboard else { return nil }
         if let pendingRestore, pendingRestore.change == monitor.pb.changeCount { return pendingRestore.items }
         guard let items = monitor.pb.pasteboardItems else { return [] }
         var out: [NSPasteboardItem] = []
@@ -113,11 +124,14 @@ final class Paster {
 
     private func finishPaste(restoring previous: [NSPasteboardItem]? = nil) {
         guard monitor.pb == .general else { return }
-        if canAutoPaste {
+        if willAutoPaste {
             let ours = monitor.pb.changeCount
             pendingRestore = previous.map { (ours, $0) }
             // Let our panel give the key window back to the target app first.
-            schedulePaste()
+            // If the paste can't go ahead, keep the item on the clipboard for a manual ⌘V.
+            schedulePaste(cancelled: { [weak self] in
+                if self?.pendingRestore?.change == ours { self?.pendingRestore = nil }
+            })
             if let previous {
                 // Give slow apps time to read the pasted item, then put back what you had copied —
                 // unless something new was copied meanwhile.
@@ -132,7 +146,7 @@ final class Paster {
                     self.monitor.noteOwnWrite()
                 }
             }
-        } else if Settings.shared.autoPaste {
+        } else if Settings.shared.autoPaste && !Self.isTrusted {
             HUD.show("Copied — press ⌘V", detail: "Allow Accessibility for auto-paste")
         } else {
             HUD.show("Copied — press ⌘V")
@@ -148,7 +162,7 @@ final class Paster {
             guard let destination, destination.permits(PasteTarget.current, expected: expected, actual: pb.changeCount),
                   pb.types?.contains(PasteboardMonitor.ownMarker) == true else {
                 cancelled()
-                HUD.show("Paste cancelled", detail: "The active window or clipboard changed")
+                HUD.show("Copied — press ⌘V", detail: "The active window or clipboard changed")
                 return
             }
             Self.pressCommandV(to: destination.pid)
@@ -156,10 +170,13 @@ final class Paster {
     }
 
     #if !STORE
-    private static func pressCommandV(to pid: pid_t) {
-        // A private event source: modifiers the user still holds (e.g. ⌘ from ⌘1) don't leak in.
+    private static func pressCommandV(to pid: pid_t) { pressCommand(KeyNames.pasteKeyCode, to: pid) }
+    /// The save shortcut: copy the selection in the front app, so it can be recorded.
+    static func pressCommandC(to pid: pid_t) { pressCommand(KeyNames.copyKeyCode, to: pid) }
+
+    private static func pressCommand(_ key: CGKeyCode, to pid: pid_t) {
+        // A private event source: modifiers the user still holds (e.g. ⌘ from ⌘1, ⇧ from ⇧⌘C) don't leak in.
         let src = CGEventSource(stateID: .privateState)
-        let key = KeyNames.pasteKeyCode
         for down in [true, false] {
             guard let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down) else { continue }
             e.flags = .maskCommand
@@ -177,6 +194,7 @@ final class Paster {
     }
     #else
     private static func pressCommandV(to pid: pid_t) {}
+    static func pressCommandC(to pid: pid_t) {}
     static func requestAccessibility() {}
     #endif
 

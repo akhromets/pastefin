@@ -17,9 +17,9 @@ final class ClipItem: Codable {
     let id: UUID
     var date: Date
     var pinned: Bool
-    var kind: ClipKind
+    var kind: ClipKind { didSet { detected = nil } }
     /// Plain text (truncated) used for search, list and preview. For files: file paths; for images: a description.
-    var text: String
+    var text: String { didSet { detected = nil } }
     var textLength: Int
     var lineCount: Int
     var hash: String
@@ -38,6 +38,13 @@ final class ClipItem: Codable {
     var ocrText: String?
     /// Last time it was pasted from history. Using something keeps it from being forgotten.
     var usedAt: Date?
+    /// Cached result of the secret check: search and drawing ask for it constantly.
+    private var detected: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, date, pinned, kind, text, textLength, lineCount, hash, sourceBundleID, sourceName
+        case imageWidth, imageHeight, reps, name, pinnedAt, secret, ocrText, usedAt
+    }
 
     static let maxStoredText = 20_000
     static let dots = "••••••••"
@@ -117,7 +124,13 @@ final class ClipItem: Codable {
         }
     }
 
-    var isSecret: Bool { secret ?? Self.looksLikeSecret(self) }
+    var isSecret: Bool {
+        if let secret { return secret }
+        if let detected { return detected }
+        let found = Self.looksLikeSecret(self)
+        detected = found
+        return found
+    }
 
     /// Passwords and API tokens: one "word", mixed character classes, or a known token prefix.
     /// Only hides it on screen — it is kept and pastes normally.
@@ -126,7 +139,16 @@ final class ClipItem: Codable {
     }
 
     private static let embedded = try! NSRegularExpression(pattern:
-        #"(?:github_pat_|gh[pousr]_|glpat-|sk-|xox[baprs]-|AKIA|AIza|eyJ)[A-Za-z0-9._-]{12,}|(?i:\b(?:bearer\s+|(?:access_token|api[_-]?key|password|client_secret)\s*[:=]\s*["']?)[^\s&"']{6,})|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"#)
+        // Token prefixes must start a word ("disk-usage" is not an sk- key). A value after
+        // "bearer" must look like a token. A config assignment (password=…) counts as is;
+        // in prose ("Password: Required", "password: follow this link") the value needs a
+        // digit, a symbol or an inner capital. A function call is never a value.
+        #"(?<![A-Za-z0-9])(?:github_pat_|gh[pousr]_|glpat-|sk-|xox[baprs]-|AKIA|AIza|eyJ)[A-Za-z0-9._-]{12,}"#
+        + #"|(?i:\bbearer\s+(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{8,})"#
+        + #"|(?i:\b(?:access_token|api[_-]?key|password|passwd|client_secret)=["']?)[^\s&"'(),;]{6,}(?![(\w])"#
+        + #"|(?i:\b(?:access_token|api[_-]?key|password|client_secret)\s*[:=]\s*["']?)"#
+        + #"(?=[^\s&"'(),;]*[0-9!@#$%^*+/._~-]|[^\s&"'(),;]+[A-Z])[^\s&"'(),;]{6,}(?![(\w])"#
+        + #"|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"#)
 
     static func sensitiveText(_ text: String) -> Bool {
         if embedded.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil { return true }

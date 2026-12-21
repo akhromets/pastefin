@@ -25,6 +25,13 @@ final class PasteboardMonitor {
     var onSkippedSecret: (() -> Void)?
     var onCapture: ((ClipItem, Bool) -> Void)?
     private var doubleCopy = DoubleCopyDetector()
+    /// Record only copies you ask for. Tests set it directly; the app follows Settings.
+    var explicitOnly: Bool?
+    private var onlyWhenAsked: Bool { explicitOnly ?? (pb == .general && Settings.shared.recordOnlyWithShortcut) }
+    /// Set by the save shortcut: the next copy within this time is recorded.
+    private var armedUntil: Date?
+    /// While a queue runs every copy counts, whatever the recording mode.
+    var recordsEverything: () -> Bool = { false }
     /// Right after a copy we look more often for a moment, so a quick second ⌘C isn't merged into the first.
     private var fastTimer: Timer?
 
@@ -108,11 +115,48 @@ final class PasteboardMonitor {
             breakSeries()
             return
         }
+        if onlyWhenAsked && !recordsEverything() {
+            let asked = armedUntil.map { $0 > Date() } ?? false
+            armedUntil = nil
+            // A save is not the second half of a double copy.
+            if asked { doubleCopy = DoubleCopyDetector() }
+            if !asked {
+                // Not saved: ⌘C stays an ordinary clipboard. Copying the same thing twice still pins it.
+                guard doubleCopy.register(capture.hash), Settings.shared.doubleCopyPins else {
+                    store.trail.reset()
+                    if timer != nil { watchClosely() }
+                    return
+                }
+                guard let item = store.add(capture) else { breakSeries(); return }
+                onCapture?(item, true)
+                return
+            }
+        }
         guard let item = store.add(capture) else { breakSeries(); return }
         let twice = doubleCopy.register(item.hash)
         if !(twice && Settings.shared.doubleCopyPins) { store.trail.record(item) }
         onCapture?(item, twice)
         if timer != nil { watchClosely() }
+    }
+
+    /// The save shortcut: record the next copy, which the caller triggers right away.
+    func armForNextCopy(within interval: TimeInterval = 1.2) {
+        armedUntil = Date().addingTimeInterval(interval)
+        if timer != nil { watchClosely() }
+    }
+
+    var isArmed: Bool { armedUntil.map { $0 > Date() } ?? false }
+
+    /// Save Clipboard from the menu: record what is on the clipboard now.
+    @discardableResult
+    func saveCurrent() -> ClipItem? {
+        guard consentGranted, !isPaused, pb.types?.contains(Self.ownMarker) != true,
+              let capture = Self.read(pb, source: nil),
+              Self.shouldRecord(capture, skipSecrets: Settings.shared.skipSecrets),
+              let item = store.add(capture) else { return nil }
+        lastChange = pb.changeCount
+        onCapture?(item, false)
+        return item
     }
 
     static func shouldRecord(_ capture: Capture, skipSecrets: Bool) -> Bool {

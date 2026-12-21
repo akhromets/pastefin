@@ -91,6 +91,16 @@ enum SelfTest {
         check(!FileManager.default.fileExists(atPath: tmp.appendingPathComponent("blobs/\(doomed.id.uuidString)").path),
               "only the last deletion can be undone; older ones are gone from disk")
         store.undoRemove()
+        do {
+            put([(.string, Data("copied twice".utf8))]); let twin = store.add(PasteboardMonitor.read(pb, source: nil)!)!
+            store.remove(twin)
+            put([(.string, Data("copied twice".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!)
+            store.undoRemove()
+            check(store.items.filter { $0.hash == twin.hash }.count == 1 && store.items.contains { $0 === twin },
+                  "undo after copying it again leaves one copy: the original")
+            store.remove(twin)
+            store.purgeUndo()
+        }
         store.rename(store.items[0], to: "")
         check(store.items[0].name == nil && store.items[0].pinned, "clearing a name keeps the pin")
         check(store.fullText(store.items[0]) == "ёлка привет", "full text is read back from disk")
@@ -153,6 +163,20 @@ enum SelfTest {
                   "3f2a9c1", "550e8400-e29b-41d4-a716-446655440000", "+7 (999) 123-45-67", "user_id", "localhost:8080", #"{"id":5,"tags":["a","b"]}"#, #"<b>Hi1!</b>"#] {
             check(!secret(t), "not a secret: \(t)")
         }
+        for t in [#"<li class="task-list-item-checkbox">"#, "npm i disk-usage-analyzer", "The bearer instrument is valid",
+                  "Forgot password: follow this link", #"password = getenv("DB_PASSWORD")"#, "Ask-the-team-before-merging",
+                  "Password: Required"] {
+            check(!secret(t), "ordinary text is not a secret: \(t)")
+        }
+        for t in ["export OPENAI_KEY=sk-proj4AbCdEfGhIjKlMn", "Authorization: Bearer abc123def456ghi789jkl",
+                  "password: Hunter2Hunter2", "api_key=9f8e7d6c5b4a3210", "DB_PASSWORD=correcthorse",
+                  "password: correctHorseBattery"] {
+            check(secret(t), "embedded secret is hidden: \(t.prefix(14))…")
+        }
+        let cached = ClipItem(kind: .text, fullText: "plain words", hash: "", source: nil)
+        check(!cached.isSecret, "cache starts from the check")
+        cached.setText("Ram3Local!Dev7q")
+        check(cached.isSecret, "editing the text re-runs the secret check")
         let manual = ClipItem(kind: .text, fullText: "Ram3Local!Dev7q", hash: "", source: nil)
         manual.secret = false
         check(!manual.isSecret && manual.listTitle == "Ram3Local!Dev7q", "you can say it's not a secret")
@@ -205,6 +229,9 @@ enum SelfTest {
         check(!target.permits(.init(pid: 7, window: 11), expected: 4, actual: 4), "different window cancels paste")
         check(!target.permits(target, expected: 4, actual: 5), "new copy cancels paste")
         check(!target.permits(nil, expected: 4, actual: 4), "unknown target cancels paste")
+        let desktop = PasteTarget(pid: 7, window: nil)
+        check(desktop.permits(.init(pid: 7, window: nil), expected: 4, actual: 4), "an app without a document window can be pasted into")
+        check(!desktop.permits(target, expected: 4, actual: 4), "a window opening meanwhile cancels paste")
 
         print("Write failures")
         let fm = FileManager.default
@@ -243,6 +270,30 @@ enum SelfTest {
         check(testStore.overLimit(bytes: cap).isEmpty, "pins excluded from disk cap")
 
         print("Encrypted storage")
+        do {
+            // A history left by an older version that quit between writing blobs and saving the index.
+            let stale = tmp.appendingPathComponent("stale")
+            let note = ClipItem(kind: .text, fullText: "meeting notes", hash: Hashing.text("meeting notes"), source: nil)
+            let picture = ClipItem(kind: .image, fullText: "Image", hash: "img", source: nil)
+            let keep = ClipItem(kind: .text, fullText: "keep me", hash: Hashing.text("keep me"), source: nil)
+            let kept = Data("keep me".utf8)
+            note.reps = [Representation(item: 0, type: NSPasteboard.PasteboardType.string.rawValue, file: "0-0.bin", size: 99)]
+            picture.reps = [Representation(item: 0, type: NSPasteboard.PasteboardType.png.rawValue, file: "0-0.bin", size: 10)]
+            keep.reps = [Representation(item: 0, type: NSPasteboard.PasteboardType.string.rawValue, file: "0-0.bin", size: kept.count)]
+            for i in [note, picture, keep] {
+                try! fm.createDirectory(at: stale.appendingPathComponent("blobs/\(i.id)"), withIntermediateDirectories: true)
+            }
+            try! Data("short".utf8).write(to: stale.appendingPathComponent("blobs/\(note.id)/0-0.bin"))
+            try! kept.write(to: stale.appendingPathComponent("blobs/\(keep.id)/0-0.bin"))
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            try! enc.encode([note, picture, keep]).write(to: stale.appendingPathComponent("index.json"))
+            let opened = HistoryStore(directory: stale, testCipher: vault)
+            check(!opened.loadFailed, "a stale blob doesn't stop the app from starting")
+            check(opened.items.map(\.id) == [note.id, keep.id] && opened.fullText(opened.items[0]) == "short" &&
+                  opened.items[0].reps.first?.size == 5 && opened.fullText(opened.items[1]) == "keep me",
+                  "a stale size keeps the file as written; an image with no data left is dropped")
+        }
         let legacy = tmp.appendingPathComponent("legacy")
         let legacyIndex = legacy.appendingPathComponent("index.json")
         let password = "DemoOnly!87Secure"
@@ -265,9 +316,12 @@ enum SelfTest {
         let oldText = dir.appendingPathComponent("0-0.bin")
         let oldHTML = dir.appendingPathComponent("0-1.bin")
         try! bytes.write(to: oldText)
+        let tampered = String(decoding: originalIndex, as: UTF8.self).replacingOccurrences(of: "0-1.bin", with: "..\\/0-1.bin")
+        try! Data(tampered.utf8).write(to: legacyIndex)
         let failed = HistoryStore(directory: legacy, testCipher: vault)
-        check(failed.loadFailed && !failed.saveNow() && (try? Data(contentsOf: legacyIndex)) == originalIndex &&
-              (try? Data(contentsOf: oldText)) == bytes, "incomplete migration preserves originals")
+        check(failed.loadFailed && !failed.saveNow() && (try? Data(contentsOf: legacyIndex)) == Data(tampered.utf8) &&
+              (try? Data(contentsOf: oldText)) == bytes, "failed migration preserves originals")
+        try! originalIndex.write(to: legacyIndex)
         try! html.write(to: oldHTML)
         let migrated = HistoryStore(directory: legacy, testCipher: vault)
         check(!migrated.loadFailed && migrated.pins.first?.id == pin.id && migrated.pins.first?.name == pin.name,
@@ -303,6 +357,39 @@ enum SelfTest {
         let session = HistoryStore(directory: tmp.appendingPathComponent("session"), testCipher: vault)
         let monitor = PasteboardMonitor(store: session, pasteboard: pb)
         let writer = Paster(store: session, monitor: monitor)
+        writer.writeText("Ram3Local!Dev7q")
+        check(pb.types?.contains(Paster.concealed) == true, "a pasted secret is marked concealed for other clipboard tools")
+        writer.writeText("plain words")
+        check(pb.types?.contains(Paster.concealed) == false, "ordinary text is pasted unmarked")
+
+        print("Record only with shortcut")
+        do {
+            let chosen = HistoryStore(directory: tmp.appendingPathComponent("chosen"), testCipher: vault)
+            let picky = PasteboardMonitor(store: chosen, pasteboard: pb)
+            picky.explicitOnly = true
+            var doubles = 0
+            picky.onCapture = { _, twice in if twice { doubles += 1 } }
+            func copy(_ value: String) { put([(.string, Data(value.utf8))]); picky.tick() }
+            copy("ordinary copy")
+            check(chosen.items.isEmpty, "an ordinary ⌘C is not saved")
+            picky.armForNextCopy()
+            copy("worth keeping")
+            check(chosen.items.map(\.text) == ["worth keeping"], "the save shortcut records the next copy")
+            copy("after the save")
+            check(chosen.items.count == 1, "only that one copy")
+            copy("after the save")
+            check(chosen.items.first?.text == "after the save" && doubles == 1, "copying twice still saves and pins")
+            picky.recordsEverything = { true }
+            copy("queued")
+            check(chosen.items.first?.text == "queued", "a running queue records every copy")
+            picky.recordsEverything = { false }
+            put([(.string, Data("already copied".utf8))])
+            picky.noteOwnWrite()
+            pb.clearContents(); pb.setString("already copied", forType: .string)
+            check(picky.saveCurrent()?.text == "already copied", "Save Clipboard keeps what is on the clipboard now")
+            picky.tick()
+            check(chosen.items.count == 4, "and isn't recorded twice")
+        }
         func capture(_ value: String) {
             put([(.string, Data(value.utf8))])
             monitor.tick()

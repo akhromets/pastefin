@@ -26,9 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var panel = PanelController(store: store, paster: paster, queue: queue)
     private var statusItem: NSStatusItem!
     private var settings: SettingsWindowController?
-    private(set) var hotKeyOK = (history: true, queue: true)
+    private(set) var hotKeyOK = (history: true, queue: true, save: true)
 
-    private enum HK: UInt32 { case history = 1, queue = 2 }
+    private enum HK: UInt32 { case history = 1, queue = 2, save = 3 }
+    /// A save shortcut press is waiting for the front app to copy.
+    private var pendingSave = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if store.loadFailed {
@@ -58,8 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if queued { self?.queue.stop() }
             HUD.show("Skipped a possible secret", detail: queued ? "Queue cancelled · ⌘V pastes the current copy" : "Still available with ⌘V")
         }
+        monitor.recordsEverything = { [weak self] in self?.queue.isActive == true }
         monitor.onCapture = { [weak self] item, twice in
             guard let self else { return }
+            if self.pendingSave && !twice {
+                self.pendingSave = false
+                HUD.show("Saved", detail: item.safeTitle, duration: 1.2)
+            }
             if twice && Settings.shared.doubleCopyPins {
                 if !item.pinned { self.store.togglePin(item) }
                 HUD.show("Pinned", detail: item.safeTitle, duration: 1.2)
@@ -192,11 +199,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.panel.hotKeyPressed()
         }
     #if !STORE
-        hotKeyOK.queue = HotKeys.shared.register(id: HK.queue.rawValue, Settings.shared.queueHotKey) { [weak self] in
-            self?.queue.toggle()
+        if let spec = Settings.shared.queueHotKey {
+            hotKeyOK.queue = HotKeys.shared.register(id: HK.queue.rawValue, spec) { [weak self] in
+                self?.queue.toggle()
+            }
+        } else {
+            HotKeys.shared.unregister(id: HK.queue.rawValue)
+            hotKeyOK.queue = true
         }
     #endif
-        if !hotKeyOK.history || !hotKeyOK.queue {
+        if Settings.shared.recordOnlyWithShortcut {
+            hotKeyOK.save = HotKeys.shared.register(id: HK.save.rawValue, Settings.shared.saveHotKey) { [weak self] in
+                self?.copyAndSave()
+            }
+        } else {
+            HotKeys.shared.unregister(id: HK.save.rawValue)
+            hotKeyOK.save = true
+        }
+        if !hotKeyOK.history || !hotKeyOK.queue || !hotKeyOK.save {
             HUD.show("Couldn’t set the shortcut", detail: "Pick another one in Pastefin Settings", duration: 3)
         }
     }
@@ -229,6 +249,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             open.keyEquivalentModifierMask = hk.modifierFlags
         }
         menu.addItem(open)
+        if Settings.shared.recordOnlyWithShortcut && monitor.consentGranted && !monitor.isPaused {
+            menu.addItem(item("Save Clipboard to History", #selector(saveClipboard)))
+        }
         menu.addItem(item(panel.shelf.visible ? "Close Shelf" : "Keep Last Four on Screen", #selector(toggleShelf)))
         if queue.isActive {
             if queue.remaining > 0 {
@@ -279,6 +302,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quit)
     }
 
+    /// The save shortcut: copy the selection in the front app and keep it in history.
+    /// Without Accessibility it saves what you already copied.
+    func copyAndSave() {
+        guard monitor.consentGranted, !monitor.isPaused else {
+            HUD.show("Recording is paused", detail: "Resume it from the Pastefin menu")
+            return
+        }
+        guard Paster.isTrusted, let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != getpid() else {
+            saveClipboard()
+            return
+        }
+        pendingSave = true
+        monitor.armForNextCopy()
+        Paster.pressCommandC(to: front.processIdentifier)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
+            guard let self, self.pendingSave else { return }
+            self.pendingSave = false
+            HUD.show("Nothing to save", detail: "Select something first")
+        }
+    }
+
+    @objc private func saveClipboard() {
+        if let item = monitor.saveCurrent() {
+            HUD.show("Saved", detail: item.safeTitle, duration: 1.2)
+        } else {
+            HUD.show("Nothing to save", detail: "The clipboard is empty, private or already from Pastefin")
+        }
+    }
+
     private func item(_ title: String, _ action: Selector) -> NSMenuItem {
         let mi = NSMenuItem(title: title, action: action, keyEquivalent: "")
         mi.target = self
@@ -287,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             #selector(enableAccess): "accessibility", #selector(openSettings): "gearshape",
             #selector(resumeRecording): "play.circle", #selector(skipNext): "forward.end",
             #selector(rewindQueue): "backward.end", #selector(toggleQueue): "stop.circle",
-            #selector(quit): "power"
+            #selector(quit): "power", #selector(saveClipboard): "square.and.arrow.down"
         ]
         if let symbol = icons[action] { mi.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         return mi

@@ -31,6 +31,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private let more = NSButton()
     private let done = NSButton()
     private let batch = NSButton()
+    /// The mouse path for ⇧↩: paste the selected clips one after another, in the order picked.
+    private let series = NSButton()
     private let undo = NSButton()
     private let empty = NSTextField(labelWithString: "")
     private let preview = NSTextView.scrollableTextView()
@@ -117,6 +119,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         more.isBordered = false
         more.toolTip = "Actions for selection (⌘T)"
         setup(batch, "", #selector(batchAction))
+        #if !STORE
+        setup(series, "Paste in Order", #selector(seriesAction))
+        series.toolTip = "Paste the selected clips one by one, in the order you picked them (⇧↩)"
+        #endif
         setup(done, "Done", #selector(finish))
         setup(undo, "Undo Delete", #selector(undoDelete))
         undo.isHidden = true
@@ -206,7 +212,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         batch.isHidden = editing || previewing || picks.count < 2
         batch.title = picks.allSatisfy(\.isTextual) ? "\(verb) Together" : "Keep on Screen"
         batch.frame = NSRect(x: width - 282, y: top, width: 150, height: 32)
-        let end = done.isHidden ? width - 54 : batch.isHidden ? width - 132 : width - 284
+        #if STORE
+        series.isHidden = true
+        #else
+        series.isHidden = batch.isHidden
+        #endif
+        series.frame = NSRect(x: width - 422, y: top, width: 136, height: 32)
+        let end = done.isHidden ? width - 54 : batch.isHidden ? width - 132 : series.isHidden ? width - 284 : width - 424
         pins.isHidden = pinnedItems.isEmpty || editing
         pins.title = pinnedOnly ? "All clips" : "Pinned"
         pins.image = NSImage(systemSymbolName: pinnedOnly ? "chevron.backward" : "pin.fill", accessibilityDescription: nil)
@@ -288,7 +300,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                 tile.age = timeFmt.localizedString(for: item.date, relativeTo: Date())
                 if let bid = item.sourceBundleID, let icon = appIcon(bid) { tile.sourceIcon = icon }
                 else { tile.sourceIcon = NSImage(systemSymbolName: item.visual.symbol, accessibilityDescription: nil) }
-                if item.kind == .image, !item.isSecret { tile.picture = store.image(item) }
+                if item.kind == .image, !item.isSecret { tile.picture = store.thumbnail(item) }
                 tile.target = self
                 tile.action = #selector(choose(_:))
                 tile.setAccessibilityLabel(item.listTitle)
@@ -414,7 +426,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         close()
         if items.count > 1 {
             let text = items.map { store.fullText($0) }.joined(separator: "\n")
-            if copy { paster.writeText(text) }
+            items.forEach(store.markUsed)
+            if copy { paster.writeText(text, sensitive: items.contains(where: \.isSecret)) }
             else { paster.pasteText(text, sensitive: items.contains(where: \.isSecret)) }
         } else if copy { paster.write(item, plain: Settings.shared.plainByDefault) }
         else { paster.paste(item, plain: Settings.shared.plainByDefault != alternate) }
@@ -730,7 +743,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         case kVK_ANSI_E: editAction()
         case kVK_ANSI_I: revealAction()
         case kVK_ANSI_T: moreAction()
-        case kVK_Delete: deleteAction()
+        // In the search field ⌘⌫ deletes the typed text; only with nothing left of the caret does it delete clips.
+        case kVK_Delete where field.map { $0.selectedRange() == NSRange(location: 0, length: 0) } ?? true: deleteAction()
         case kVK_ANSI_C where (field?.selectedRange().length ?? 0) == 0: copyAction()
         case kVK_ANSI_Z where !undo.isHidden && !shift: undoDelete()
         case kVK_ANSI_W: close()
@@ -787,6 +801,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         precondition(!batch.isHidden)
         key(kVK_Space)
         precondition(!previewing && !batch.isHidden)
+        #if !STORE
+        precondition(!series.isHidden && series.frame.maxX <= batch.frame.minX, "Paste in Order sits next to Together")
+        #endif
         shot("-multiple")
         let combined = rows[1].text + "\n" + rows[0].text
         batch.performClick(nil)
