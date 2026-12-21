@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/icon.png" width="112" alt="">
+  <img src="site/icon.png" width="112" alt="">
 </p>
 <h1 align="center">Pastefin</h1>
 <p align="center">
@@ -17,13 +17,12 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="docs/history-light.png">
-    <img src="screenshot.png" width="1040" alt="Recent clipboard cards with search and pinned shortcuts">
+    <source media="(prefers-color-scheme: light)" srcset="site/history-light.png">
+    <img src="site/history.png" width="1040" alt="Recent clipboard cards with search and pinned shortcuts">
   </picture>
 </p>
 
 **[Pastefin 2.2.0](https://github.com/akhromets/pastefin/releases/tag/v2.2.0)** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
-
 
 ## Copy once, use it again
 
@@ -38,7 +37,7 @@ Copy a name, an email address and a link. Choose **Keep Last Four on Screen** fr
 To pick your own set, **⌘-click** up to nine cards in history and press **⌘D**. To combine several pieces of text instead, select them in order and press **Return**.
 
 <p align="center">
-  <img src="docs/shelf.png" width="324" alt="A floating set of reusable clips">
+  <img src="site/shelf.png" width="324" alt="A floating set of reusable clips">
 </p>
 
 ## Fill a form in order

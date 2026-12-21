@@ -1,5 +1,21 @@
 name: macOS checks
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - '*.md'
+      - 'LICENSE'
+      - '.github/workflows/pages.yml'
+  pull_request:
+
+concurrency:
+  group: macos-checks-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 permissions:
   contents: read
 jobs:
