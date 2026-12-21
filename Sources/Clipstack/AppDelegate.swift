@@ -15,7 +15,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var monitor = PasteboardMonitor(store: store)
     lazy var paster = Paster(store: store, monitor: monitor)
     lazy var queue = QueueController(paster: paster)
-    lazy var panel = PanelController(store: store, paster: paster, queue: queue)
+    private lazy var layoutDefaults: UserDefaults = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CLIPSTACK_SNAPSHOT"] != nil {
+            let suite = "dev.local.clipstack.layout-tests"
+            let defaults = UserDefaults(suiteName: suite)!
+            defaults.removePersistentDomain(forName: suite)
+            return defaults
+        }
+        #endif
+        return .standard
+    }()
+    lazy var panel = PanelController(store: store, paster: paster, queue: queue, layoutDefaults: layoutDefaults)
     private var statusItem: NSStatusItem!
     private var settings: SettingsWindowController?
     private(set) var hotKeyOK = (history: true, queue: true)
@@ -86,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         #if DEBUG
         if let snap = ProcessInfo.processInfo.environment["CLIPSTACK_SNAPSHOT"] {
+            NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
             if store.items.isEmpty { seedSamples() }
             panel.show(takeFocus: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -97,8 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let m = NSMenu(); self.menuNeedsUpdate(m)
                 print(m.items.map { $0.isSeparatorItem ? "───" : $0.title + ($0.keyEquivalent.isEmpty ? "" : "  [\($0.keyEquivalent)]") }.joined(separator: "\n"))
                 self.settings = SettingsWindowController(app: self)
-                self.settings?.window?.appearance = NSAppearance(named: .aqua)   // the snapshot has no window backdrop
+
                 self.settings?.renderOffscreen()
+                self.settings?.samples(snap)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     if let v = self.settings?.window?.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                         v.cacheDisplay(in: v.bounds, to: rep)
@@ -135,6 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pb.setString(t, forType: .string)
             guard let c = PasteboardMonitor.read(pb, source: nil) else { continue }
             guard let it = store.add(c) else { continue }
+            let apps = [("Terminal", "com.apple.Terminal"), ("Xcode", "com.apple.dt.Xcode"), ("Notes", "com.apple.Notes"), ("Safari", "com.apple.Safari"), ("Mail", "com.apple.mail"), ("Messages", "com.apple.MobileSMS")]
+            let source = apps[[1,0,0,0,1,0,2,0,0,3,5,4,2][n]]
+            it.sourceName = source.0
+            it.sourceBundleID = source.1
             it.date = Date().addingTimeInterval(TimeInterval(n - samples.count) * 60)
             if n < 7 { store.togglePin(it); it.pinnedAt = Date().addingTimeInterval(TimeInterval(n)) }
             if n == 0 { store.rename(it, to: "SQL: active orders") }
@@ -184,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             open.keyEquivalentModifierMask = hk.modifierFlags
         }
         menu.addItem(open)
-        menu.addItem(item(panel.shelf.visible ? "Close Shelf" : "Float Recent Copies", #selector(toggleShelf)))
+        menu.addItem(item(panel.shelf.visible ? "Close Shelf" : "Keep Last Four on Screen", #selector(toggleShelf)))
         if queue.isActive {
             if queue.remaining > 0 {
                 menu.addItem(item("Skip Next", #selector(skipNext)))
@@ -214,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mi.tag = secs
                 sub.addItem(mi)
             }
+            pause.image = NSImage(systemSymbolName: "pause.circle", accessibilityDescription: nil)
             pause.submenu = sub
             menu.addItem(pause)
         }
@@ -225,12 +243,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updater.addItems(to: menu)
         let quit = item("Quit Pastefin", #selector(quit))
         quit.keyEquivalent = "q"
+        menu.addItem(.separator())
         menu.addItem(quit)
     }
 
     private func item(_ title: String, _ action: Selector) -> NSMenuItem {
         let mi = NSMenuItem(title: title, action: action, keyEquivalent: "")
         mi.target = self
+        let icons: [Selector: String] = [
+            #selector(openPanel): "clipboard", #selector(toggleShelf): "rectangle.on.rectangle",
+            #selector(enableAccess): "accessibility", #selector(openSettings): "gearshape",
+            #selector(resumeRecording): "play.circle", #selector(skipNext): "forward.end",
+            #selector(rewindQueue): "backward.end", #selector(toggleQueue): "stop.circle",
+            #selector(quit): "power"
+        ]
+        if let symbol = icons[action] { mi.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
         return mi
     }
 
@@ -283,10 +310,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func clearHistory() {
         NSApp.activate()
         let a = NSAlert()
-        a.messageText = "Clear history?"
+        a.messageText = "Clear unpinned history?"
         let pinned = store.items.filter(\.pinned).count
         a.informativeText = "\(store.items.count - pinned) items will be deleted. Pinned items (\(pinned)) are kept. This can’t be undone."
-        a.addButton(withTitle: "Clear")
+        a.addButton(withTitle: "Clear History")
         a.addButton(withTitle: "Cancel")
         a.buttons[0].hasDestructiveAction = true
         if a.runModal() == .alertFirstButtonReturn { store.clear(keepPinned: true) }
@@ -298,21 +325,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Settings.shared.onboarded = true
         NSApp.activate()
         let a = NSAlert()
-        a.messageText = "Pastefin lives in the menu bar"
-        let hk = Settings.shared.historyHotKey.display
-        a.informativeText = """
-        Copy as usual. \(hk) shows your history. Likely passwords and tokens are masked by default.
-
-        Press Return to paste, then ⌘V to repeat. Float recent copies to use them in any order across windows.
-
-        Press ⌘C twice to keep something.
-        """
-        if Paster.isTrusted {
-            a.addButton(withTitle: "OK")
+        a.messageText = "Your clipboard history is in the menu bar"
+        let shortcut = Settings.shared.historyHotKey.display
+        let automatic = Paster.isTrusted && Settings.shared.autoPaste
+        let step = automatic ? "Press Return to paste. Use ⌘V to paste again." : "Press Return to copy an item, then ⌘V to paste it."
+        a.informativeText = "Copy something, then press \(shortcut) to open history. \(step)\n\nHistory is encrypted on this Mac. Likely passwords are masked."
+        if Paster.isTrusted || !Settings.shared.autoPaste {
+            a.addButton(withTitle: "Get Started")
             a.runModal()
             return
         }
-        a.informativeText += "\n\nAllow Accessibility so Pastefin can paste for you."
+        a.informativeText += "\n\nFor one-click pasting, allow Pastefin to send ⌘V using Accessibility."
         a.addButton(withTitle: "Enable Auto-Paste")
         a.addButton(withTitle: "Later")
         if a.runModal() == .alertFirstButtonReturn { Paster.requestAccessibility() }

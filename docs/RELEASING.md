@@ -8,7 +8,7 @@ The app and assets use the Pastefin name starting with 1.3. The code-signing ide
 
 Use the original signing checkout. Back up `.signing/` securely. Its local certificate gives macOS a consistent app identity. Its independent Ed25519 key, `update.key`, signs the ZIP. Losing the key requires a manual reinstall to trust a new key. Never upload that directory or copy private keys to client Macs.
 
-This workflow targets the owner’s Mac. Builds use the host architecture and a local certificate. Wider distribution needs a separate signing and notarization plan.
+This workflow targets the owner’s Mac. Release builds include arm64 and x86_64 and use the original local certificate. Regular development builds target the host. Wider distribution needs a separate signing and notarization plan.
 
 ## Prepare locally
 
@@ -29,6 +29,6 @@ Commit and push the reviewed source, then run from that same clean commit with a
 ./tools/release.sh --publish
 ```
 
-This checks for a clean checkout at the pushed main commit, rebuilds and attaches the DMG, ZIP and ZIP signature to a new GitHub Release. Creating a tag by itself does not run the local signing script.
+This checks for a clean checkout at the pushed main commit, rebuilds and attaches the DMG, ZIP, ZIP signature and SHA256SUMS.txt to a new GitHub Release. Creating a tag by itself does not run the local signing script.
 
 On the previous installed version, check for updates and approve the restart. Verify the new version, pins, recording pause and auto-paste. If launch fails, quit Pastefin and reinstall a compatible source version using the original signing directory. Once history is encrypted, use version 1.2.0 or later. A bundle exchange is atomic, but there is no automatic rollback after a launch failure.

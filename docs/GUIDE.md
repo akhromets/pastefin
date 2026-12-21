@@ -13,20 +13,28 @@
 
 ## Paste something you copied earlier
 
-- Pick an item with the arrow keys and press **↩**, or double-click it.
+- Click a row or use the arrow keys and press **↩**. With preview open, double-click to confirm. If the button says **Copy**, press **⌘V** in the destination.
 - Fastest of all, hold-to-cycle (like ⌘Tab): hold **⇧⌘** and press **V**. Each press moves one item further back, and
   releasing ⇧⌘ pastes it. **⇧⌘V V** pastes your previous copy, and **⇧⌘V V V** the one before that.
 - Hold **⌘** to see the numbers, then press **⌘1…⌘9** to paste that row.
 
+## Reuse items across windows
+
+Choose **Paste Options → Keep History Open** or press **⌘K**. Click a row, switch to another field or app and click any row again. Press **⇧⌘V** to focus the open panel again. Click **Done** to close history or press **Esc** while it has focus.
+
+For a smaller panel, choose **Paste Options → Open a Small Window…**, check up to nine rows and click **Open Small Window**.
+
+For a sequence, choose **Paste Options → Paste in Order…**. Numbers follow your clicks, even across searches. Click a numbered row again to remove it. Choose **Paste first** to insert the first item immediately or **Start sequence** if auto-paste is disabled.
+
 ## Floating shelf
 
-Choose **Float Recent Copies** in the menu bar, or press **⇧⌘D** in history. The four most recent distinct entries, including recaptured pins, move to the front of the shelf. In history **⌘D** adds only your selection. The shelf holds nine entries, dropping older cards from the shelf when full. Removing a card or closing the shelf leaves your history unchanged.
+Choose **Keep Last Four on Screen** in the menu bar, or press **⇧⌘D** in history. The four most recent distinct entries, including recaptured pins, move to the front of the shelf. In history **⌘D** adds only your selection. The shelf holds nine entries, dropping older cards from the shelf when full. Removing a card or closing the shelf leaves your history unchanged.
 
 Drag the header to move it. Click a card to paste into the active window, or drag it onto a compatible field. Without automatic paste, click to copy and press **⌘V** to insert. New copies do not reshuffle the shelf. A click ends an active queue.
 
 ## Paste several things in order
 
-Choose **Queue… → Last 3 copies** in history, check the order and choose **Paste in Order**. For counts 2–9, **⇧⌘number** opens the same review if macOS does not reserve that shortcut. The first item goes in immediately after confirmation. Each **⌘V** advances once. Use the menu-bar controls to skip an item or put the previous one back at the front. This leaves text already inserted in the target app alone.
+Choose **⌘T → Recent Copies in Order… → Last 3 copies** in history, check the order and choose **Paste in Order**. For counts 2–9, **⇧⌘number** opens the same review if macOS does not reserve that shortcut. With auto-paste on, the first item goes in immediately after confirmation. With auto-paste off, press **⌘V** for the first item too. Each **⌘V** advances once. Use the menu-bar controls to skip an item or put the previous one back at the front. This leaves text already inserted in the target app alone.
 
 The last nine capture events are kept in memory. Repeated values and pins keep their places. A pinning double-copy counts once. A pause, excluded copy or restart breaks the sequence. Edits and deletions invalidate affected earlier events. Very fast changes between polls can be missed.
 
@@ -43,6 +51,7 @@ resets itself.
   and **Clear History** (in Settings) never removes it.
 - **Name…** (**⌘R**) gives it a label, for example "SQL: active orders". The label is shown in the list and is
   searchable. Naming an unpinned item pins it.
+- Choose **+N more** to expand the pinned list or **Show Less** to collapse it. Pastefin remembers this preference, large thumbnails and the preview pane across launches.
 - Change the order by dragging pins, or with **⌥⌘↑ / ⌥⌘↓**.
 
 ## Short memory: junk goes away by itself
@@ -61,9 +70,9 @@ The optional disk limit is applied on the next capture, oldest unpinned entries 
 
 ## With the mouse
 
-The window is deliberately quiet: a search field, the list and a preview.
+Use the cards button next to the filter for larger thumbnails and source details. Press **Space** for a side preview, or **⇧Space** while searching.
 
-- **Double-click** pastes. **×** on the row under the pointer deletes it.
+- **Click** to use an item. With preview open, click to inspect and double-click to use it. **×** on the row under the pointer deletes it.
 - **Right-click** an item, or click **…** in the preview corner, to see every action. Each one shows its keyboard
   shortcut, so you can pick the shortcuts up over time.
 - **Drag** an item into another app to drop it there. Drag pins to reorder them.
@@ -75,7 +84,7 @@ The window is deliberately quiet: a search field, the list and a preview.
 
 Ordinary text is saved by default. Press **⌘C twice** to pin a local password, or select it in history and press **⌘P**. Use **⌘R** to give the pin a searchable name. **⌘I** toggles visibility in the preview. For a simple password that looks like ordinary text, choose **Hide as Password**. Concealed copies from password managers remain excluded.
 
-**Settings → History → Skip likely passwords and tokens** is optional and off by default. When enabled, it changes what gets recorded. A matching new text copy stays on the system clipboard and cancels any active queue. It never enters history. Detection is heuristic. Images, old copies and deliberate edits are outside this filter.
+**Settings → Privacy → Skip likely passwords and tokens** is optional and off by default. When enabled, it changes what gets recorded. A matching new text copy stays on the system clipboard and cancels any active queue. It never enters history. Detection is heuristic. Images, old copies and deliberate edits are outside this filter.
 
 By default, likely secrets are masked. Hidden text is excluded from search, but names and source apps still match. Masking leaves hints in the list and preview.
 
@@ -99,12 +108,26 @@ kept), link without tracking (`utm_*`, `fbclid`…) and decode `%20`. Only optio
 
 ## Your clipboard stays yours
 
-Ordinary history and shelf picks stay on the clipboard for repeated **⌘V** by default. Enable **Restore my clipboard after pasting** to return to the previous clipboard after a second. Single masked history and shelf picks request restoration automatically when auto-paste is available. A newer copy always wins. Manual copying and queues can leave sensitive values on the clipboard.
+Ordinary history and shelf picks stay on the clipboard for repeated **⌘V** by default. Enable **Restore the clipboard after pasting** to return to the previous clipboard after a second. Single masked history and shelf picks request restoration automatically when auto-paste is available. A newer copy always wins. Manual copying and queues can leave sensitive values on the clipboard.
 
 ## Text in images
 
 Screenshots and images are recognized on your Mac (English and Russian), so search finds them by the words in them.
 Right-click an image → **Paste Text from Image**.
+
+## Settings
+
+Open **Settings…** from the Pastefin menu in the menu bar.
+
+- **General** controls startup, double-copy pinning, shortcuts and pasting. Check the message under **Paste automatically** to see whether a click pastes directly or copies to the clipboard.
+- **History** controls storage limits and expiration. Clearing history keeps pinned items.
+- **Privacy** controls which new copies Pastefin skips. Use **+** to ignore an app and **−** to resume recording from it.
+
+- **Updates** selects a saved GitHub CLI login for private release checks and downloads. The default follows the active account. Pick a specific login to keep Pastefin independent of account switches in Terminal. Click **Test Access** to check repository access. Only the login name is saved by Pastefin.
+
+<img src="updates.png" width="540" alt="Update account and Test Access in Settings">
+
+<img src="privacy.png" width="540" alt="Privacy settings with sensitive content filtering and ignored apps">
 
 ## Keys in the history window
 
@@ -112,7 +135,10 @@ Right-click an image → **Paste Text from Image**.
 |---|---|
 | typing | search: every word must match |
 | `↑ ↓`, `⇧↑ ⇧↓` | select, extend the selection |
-| `↩` / double-click | paste (several selected items are pasted as one text, one per line) |
+| `⌘K` | toggle Keep history open |
+| `⌘L` | toggle Paste in order, then use ↩ to add or remove a row |
+| `Space` / `⇧Space` | toggle the preview with an empty search / while searching |
+| `↩` | paste (several selected items are pasted as one text, one per line) |
 | `⇧↩` | paste the selected series or visible recent range, one per ⌘V |
 | `⌥↩` | paste with or without formatting (the opposite of your default) |
 | `⌘1…⌘9` | paste row N (hold ⌘ to see the numbers) |
@@ -128,7 +154,7 @@ Right-click an image → **Paste Text from Image**.
 | `@app` in search | only items copied from that app |
 | `⌘⌫` | delete |
 | `⌘Z` | undo the last delete |
-| `Esc` | clear the search; press again to close |
+| `Esc` | close the history panel |
 
 Pasting from history doesn't reorder the list, so the numbers stay put.
 
@@ -154,5 +180,5 @@ Turn it on in Settings, or from a terminal:
 Pastefin needs this permission to press ⌘V for you and to paste a series in order. Without it, history still
 works: the item goes to the clipboard and you press ⌘V yourself.
 
-Turn it on in **System Settings → Privacy & Security → Accessibility → Pastefin**. The **Allow…** button in Settings
+Turn it on in **System Settings → Privacy & Security → Accessibility → Pastefin**. The **Open Accessibility Settings…** button in Settings → General
 (or **Enable Auto-Paste…** in the menu-bar menu) opens that page for you. You don't need to restart Pastefin afterwards.

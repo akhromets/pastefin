@@ -39,6 +39,10 @@ final class HotKeyRecorder: NSButton {
         }
     }
 
+    func cancelRecording() {
+        if monitor != nil { finish(nil) }
+    }
+
     private func finish(_ new: HotKeySpec?) {
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
@@ -47,25 +51,34 @@ final class HotKeyRecorder: NSButton {
     }
 }
 
-final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let app: AppDelegate
     private var historyRecorder: HotKeyRecorder!
     private var queueRecorder: HotKeyRecorder!
     private let hotKeyStatus = NSTextField(labelWithString: "")
-    private let autoPaste = NSButton(checkboxWithTitle: "Paste right away", target: nil, action: nil)
-    private let plain = NSButton(checkboxWithTitle: "Paste text without formatting", target: nil, action: nil)
-    private let restore = NSButton(checkboxWithTitle: "Restore my clipboard after pasting", target: nil, action: nil)
+    private let autoPaste = NSSwitch()
+    private let plain = NSSwitch()
+    private let restore = NSSwitch()
     private var accessRow: NSStackView!
-    private let login = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
-    private let skipSecrets = NSButton(checkboxWithTitle: "Skip likely passwords and tokens", target: nil, action: nil)
+    private let login = NSSwitch()
+    private let skipSecrets = NSSwitch()
     private let diskLimit = NSPopUpButton()
     private let limit = NSPopUpButton()
     private let forget = NSPopUpButton()
-    private let doubleCopy = NSButton(checkboxWithTitle: "Press ⌘C twice to pin", target: nil, action: nil)
+    private let doubleCopy = NSSwitch()
     private let appsTable = NSTableView()
     private let plusMinus = NSSegmentedControl()
     /// Ignored apps that are installed on this Mac. Others stay in the list silently, in case they're installed later.
     private var shownApps: [(id: String, url: URL)] = []
+    private var sections: [NSView] = []
+    private let names = ["General", "History", "Privacy", "Updates"]
+    private let symbols = ["gearshape", "clock.arrow.circlepath", "hand.raised", "arrow.triangle.2.circlepath"]
+    private let account = NSPopUpButton()
+    private let result = NSTextField(wrappingLabelWithString: "")
+    private let testAccess = NSButton()
+    private var request = UUID()
+    private let status = NSTextField(labelWithString: "")
+    private var identifiers: [NSToolbarItem.Identifier] { names.map { .init($0) } }
     private var axTimer: Timer?
 
     init(app: AppDelegate) {
@@ -82,6 +95,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     func present() {
         refresh()
+        if window?.toolbar?.selectedItemIdentifier == identifiers.last { loadAccounts() }
         window?.center()
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
@@ -90,7 +104,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         axTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshAccess() }
     }
 
-    func windowWillClose(_ notification: Notification) { axTimer?.invalidate() }
+    private func stopRecording() {
+        historyRecorder.cancelRecording()
+        queueRecorder.cancelRecording()
+    }
+
+    func windowDidResignKey(_ notification: Notification) { stopRecording() }
+    func windowWillClose(_ notification: Notification) {
+        stopRecording()
+        axTimer?.invalidate()
+    }
 
     #if DEBUG
     /// For snapshots: fill in and lay out without showing the window or activating the app.
@@ -116,25 +139,143 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         queueRecorder.spec = Settings.shared.queueHotKey
         hotKeyStatus.stringValue = app.hotKeyOK.history && app.hotKeyOK.queue ? "" : "That shortcut is taken — pick another"
         hotKeyStatus.isHidden = hotKeyStatus.stringValue.isEmpty
+        if !sections.isEmpty && window?.toolbar?.selectedItemIdentifier == identifiers.first { displaySection(0) }
         reloadApps()
         refreshAccess()
     }
 
     private func refreshAccess() {
-        let hide = Paster.isTrusted || !Settings.shared.autoPaste
+        let trusted = Paster.isTrusted
+        status.stringValue = trusted && Settings.shared.autoPaste ? "Click a row to paste directly into the active app." : "Click a row to copy, then press ⌘V in your app."
+        restore.isEnabled = trusted && Settings.shared.autoPaste
+        let hide = trusted || !Settings.shared.autoPaste
         guard accessRow.isHidden != hide else { return }
         accessRow.isHidden = hide
-        fitWindow()
+        if let current = window?.toolbar?.selectedItemIdentifier, let index = identifiers.firstIndex(of: current) { displaySection(index) }
     }
 
-    private func fitWindow() {
-        guard let w = window, let c = w.contentView else { return }
-        c.layoutSubtreeIfNeeded()
-        var f = w.frame
-        let size = w.frameRect(forContentRect: NSRect(origin: .zero, size: c.fittingSize)).size
-        f.origin.y += f.height - size.height   // keep the top edge in place
-        f.size = size
-        w.setFrame(f, display: true, animate: w.isVisible)
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { identifiers }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let index = identifiers.firstIndex(of: id) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = names[index]
+        item.image = NSImage(systemSymbolName: symbols[index], accessibilityDescription: item.label)
+        item.target = self
+        item.action = #selector(changeSection(_:))
+        return item
+    }
+
+    @objc private func changeSection(_ item: NSToolbarItem) {
+        stopRecording()
+        if let index = identifiers.firstIndex(of: item.itemIdentifier) {
+            displaySection(index)
+            if index == names.count - 1 && window?.isVisible == true { loadAccounts() }
+        }
+    }
+
+    private func displaySection(_ index: Int) {
+        guard let w = window else { return }
+        w.toolbar?.selectedItemIdentifier = identifiers[index]
+        w.title = names[index]
+        if w.contentView !== sections[index] { w.makeFirstResponder(nil) }
+        let page = sections[index]
+        let size = NSSize(width: 540, height: page.fittingSize.height)
+        let top = w.frame.maxY
+        if w.contentView !== page { w.contentView = page }
+        w.setContentSize(size)
+        w.setFrameTopLeftPoint(NSPoint(x: w.frame.minX, y: top))
+        page.layoutSubtreeIfNeeded()
+    }
+
+    #if DEBUG
+    func samples(_ prefix: String) {
+        guard let toolbar = window?.toolbar else { preconditionFailure("Missing preferences toolbar") }
+        for index in names.indices {
+            let item = toolbar.items.first { $0.itemIdentifier == identifiers[index] }!
+            changeSection(item)
+            precondition(window?.contentView === sections[index] && toolbar.selectedItemIdentifier == identifiers[index])
+            window?.contentView?.writeSample(prefix + "-" + names[index] + ".png")
+            window?.contentView?.superview?.writeSample(prefix + "-window-" + names[index] + ".png")
+        }
+        displaySection(0)
+        // Exercise recording cancellation without changing global shortcuts or preferences.
+        let restoreHistory = historyRecorder.onRecording
+        let restoreQueue = queueRecorder.onRecording
+        var active = false
+        historyRecorder.onRecording = { active = $0 }
+        queueRecorder.onRecording = { active = $0 }
+        historyRecorder.performClick(nil)
+        precondition(active)
+        changeSection(toolbar.items[1])
+        precondition(!active)
+        changeSection(toolbar.items[0])
+        queueRecorder.performClick(nil)
+        precondition(active)
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        precondition(!active)
+        historyRecorder.onRecording = restoreHistory
+        queueRecorder.onRecording = restoreQueue
+    }
+    #endif
+
+    private func populateAccounts(_ logins: [String]) {
+        account.removeAllItems()
+        account.addItem(withTitle: "Active GitHub CLI Account")
+        for login in logins { account.addItem(withTitle: "@" + login) }
+        if let saved = Settings.shared.updateLogin {
+            if !logins.contains(saved) { account.addItem(withTitle: "@" + saved) }
+            account.selectItem(withTitle: "@" + saved)
+        }
+    }
+
+    private func loadAccounts() {
+        let id = UUID()
+        request = id
+        result.stringValue = "Looking for signed-in accounts…"
+        testAccess.isEnabled = false
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let accounts = Result { try Release.accounts() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.request == id else { return }
+                self.testAccess.isEnabled = true
+                switch accounts {
+                case .success(let names):
+                    self.populateAccounts(names)
+                    self.result.stringValue = names.isEmpty ? "Sign in with gh auth login, then reload." : "Choose an account with access to akhromets/pastefin."
+                case .failure(let error): self.result.stringValue = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    @objc private func refreshAccounts() { loadAccounts() }
+
+    @objc private func chooseAccount() {
+        Settings.shared.updateLogin = account.indexOfSelectedItem > 0 ? String(account.titleOfSelectedItem!.dropFirst()) : nil
+        verifyAccess()
+    }
+
+    @objc private func verifyAccess() {
+        let login = Settings.shared.updateLogin
+        let id = UUID()
+        request = id
+        testAccess.isEnabled = false
+        result.stringValue = "Checking access to private releases…"
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let access = Result { try Release.checkAccess(login: login) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.request == id else { return }
+                self.testAccess.isEnabled = true
+                switch access {
+                case .success: self.result.stringValue = "Private releases are accessible."
+                case .failure(let error): self.result.stringValue = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: - Actions
@@ -224,8 +365,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
     private func build() {
         historyRecorder = HotKeyRecorder(spec: Settings.shared.historyHotKey)
         queueRecorder = HotKeyRecorder(spec: Settings.shared.queueHotKey)
-        historyRecorder.onRecording = { [weak self] r in r ? HotKeys.shared.unregisterAll() : self?.app.registerHotKeys() }
-        queueRecorder.onRecording = historyRecorder.onRecording
+        historyRecorder.onRecording = { [weak self] recording in
+            if recording { self?.queueRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
+            else { self?.app.registerHotKeys() }
+        }
+        queueRecorder.onRecording = { [weak self] recording in
+            if recording { self?.historyRecorder.cancelRecording(); HotKeys.shared.unregisterAll() }
+            else { self?.app.registerHotKeys() }
+        }
         historyRecorder.onChange = { [weak self] s in Settings.shared.historyHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
         queueRecorder.onChange = { [weak self] s in Settings.shared.queueHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
         queueRecorder.toolTip = "Optional: start a queue up front. You can always paste a series later with ⇧↩ in History."
@@ -240,20 +387,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         restore.toolTip = "Off keeps ordinary history picks ready for ⌘V. Hidden items always request restoration after auto-paste."
         login.target = self; login.action = #selector(toggleLogin)
 
-        let accessNote = NSTextField(labelWithString: "Auto-paste needs Accessibility access.")
-        accessNote.font = .systemFont(ofSize: 11)
+        let accessNote = NSTextField(labelWithString: "Waiting for Accessibility permission")
+        accessNote.font = .systemFont(ofSize: 12)
         accessNote.textColor = .secondaryLabelColor
-        let accessBtn = NSButton(title: "Allow…", target: self, action: #selector(openAccess))
+        let accessBtn = NSButton(title: "Open Accessibility Settings…", target: self, action: #selector(openAccess))
         accessBtn.controlSize = .small
         accessRow = NSStackView(views: [accessNote, accessBtn])
         accessRow.spacing = 6
+        accessRow.addArrangedSubview(NSView())
 
         for n in [100, 300, 1000, 5000] {
-            limit.addItem(withTitle: "Keep \(n) items")
+            limit.addItem(withTitle: "\(n.formatted()) items")
             limit.lastItem?.tag = n
         }
         limit.target = self; limit.action = #selector(changeLimit)
-        for (title, days) in [("Forget after a day", 1), ("Forget after a week", 7), ("Forget after a month", 30), ("Never forget", 0)] {
+        for (title, days) in [("After 1 day", 1), ("After 7 days", 7), ("After 30 days", 30), ("Never", 0)] {
             forget.addItem(withTitle: title)
             forget.lastItem?.tag = days
         }
@@ -262,7 +410,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         skipSecrets.target = self; skipSecrets.action = #selector(toggleSecrets)
         skipSecrets.toolTip = "Applies to new text copies. Existing history and screenshots are kept."
         for n in [0, 256, 512, 1024, 2048] {
-            diskLimit.addItem(withTitle: n == 0 ? "No disk limit" : "Up to \(n) MB")
+            diskLimit.addItem(withTitle: n == 0 ? "Unlimited" : "\(n.formatted()) MB")
             diskLimit.lastItem?.tag = n
         }
         diskLimit.target = self; diskLimit.action = #selector(changeDiskLimit)
@@ -272,9 +420,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         let clearBtn = NSButton(title: "Clear History…", target: self, action: #selector(clearHistory))
 
         let col = NSTableColumn(identifier: .init("app"))
+        col.width = 440
         appsTable.addTableColumn(col)
         appsTable.headerView = nil
-        appsTable.rowHeight = 22
+        appsTable.rowHeight = 30
+        appsTable.setAccessibilityLabel("Ignored apps")
         appsTable.allowsMultipleSelection = true
         appsTable.dataSource = self
         appsTable.delegate = self
@@ -283,58 +433,111 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         scroll.documentView = appsTable
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
-        scroll.widthAnchor.constraint(equalToConstant: 300).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 112).isActive = true
+        scroll.widthAnchor.constraint(equalToConstant: 460).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 132).isActive = true
         plusMinus.segmentCount = 2
         plusMinus.setImage(NSImage(named: NSImage.addTemplateName), forSegment: 0)
         plusMinus.setImage(NSImage(named: NSImage.removeTemplateName), forSegment: 1)
         plusMinus.segmentStyle = .smallSquare
         plusMinus.trackingMode = .momentary
         plusMinus.target = self; plusMinus.action = #selector(plusMinusClicked)
-        let appsNote = NSTextField(labelWithString: "Passwords marked as concealed are never recorded.")
-        appsNote.font = .systemFont(ofSize: 11)
-        appsNote.textColor = .secondaryLabelColor
+        plusMinus.setAccessibilityLabel("Add or remove an ignored app")
+        plusMinus.setToolTip("Add an app", forSegment: 0)
+        plusMinus.setToolTip("Remove selected apps", forSegment: 1)
+        status.font = .systemFont(ofSize: 12)
+        status.textColor = .secondaryLabelColor
 
-        func label(_ s: String) -> NSTextField {
-            let l = NSTextField(labelWithString: s); l.alignment = .right; return l
+        func text(_ title: String, note: Bool = false) -> NSTextField {
+            let t = NSTextField(labelWithString: title)
+            t.font = .systemFont(ofSize: note ? 12 : 13)
+            t.textColor = note ? .secondaryLabelColor : .labelColor
+            return t
         }
-        func small(_ s: String) -> NSTextField {
-            let l = NSTextField(labelWithString: s); l.font = .systemFont(ofSize: 11); l.textColor = .secondaryLabelColor; return l
+        func row(_ title: String, _ control: NSView) -> NSView {
+            control.setAccessibilityLabel(title)
+            let r = NSStackView(views: [text(title), NSView(), control])
+            r.distribution = .fill
+            r.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+            return r
         }
-        func row(_ views: [NSView]) -> NSStackView {
-            let s = NSStackView(views: views); s.spacing = 8; return s
+        func column(_ views: [NSView], spacing: CGFloat) -> NSStackView {
+            let stack = NSStackView(views: views)
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            for view in views {
+                view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            stack.spacing = spacing
+            return stack
         }
-        func stack(_ views: [NSView], spacing: CGFloat = 6) -> NSStackView {
-            let s = NSStackView(views: views); s.orientation = .vertical; s.alignment = .leading; s.spacing = spacing; return s
+        func group(_ title: String, _ views: [NSView]) -> NSView {
+            let heading = text(title)
+            heading.font = .systemFont(ofSize: 13, weight: .semibold)
+            let box = InsetSurface()
+            box.fill = NSColor(name: nil) { appearance in
+                appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .white.withAlphaComponent(0.065) : .white.withAlphaComponent(0.85)
+            }
+            box.embed(column(views, spacing: 8), x: 14, y: 12)
+            return column([heading, box], spacing: 7)
         }
-
-        let appsStack = stack([scroll, plusMinus, appsNote], spacing: 6)
-        appsStack.setCustomSpacing(-1, after: scroll)   // +/− sits right under the list, like in System Settings
-        let grid = NSGridView(views: [
-            [label("Shortcuts:"), stack([row([historyRecorder, small("history")]),
-                                         row([queueRecorder, small("queue")]), hotKeyStatus])],
-            [label("Pasting:"), stack([autoPaste, plain, restore, accessRow])],
-            [label("History:"), stack([row([limit, forget]), skipSecrets, doubleCopy, row([diskLimit, clearBtn])], spacing: 8)],
-            [label("Ignore apps:"), appsStack],
-            [NSView(), login],
+        func page(_ groups: [NSView]) -> NSView {
+            let base = InsetSurface()
+            base.radius = 0
+            base.fill = .windowBackgroundColor
+            let body = column(groups, spacing: 18)
+            body.widthAnchor.constraint(equalToConstant: 488).isActive = true
+            base.embed(body, x: 26, y: 22)
+            return base
+        }
+        let general = page([
+            group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
+            group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop a paste queue", queueRecorder), hotKeyStatus]),
+            group("Pasting", [row("Paste automatically", autoPaste), status, accessRow,
+                              row("Paste text without formatting", plain), row("Restore the clipboard after pasting", restore),
+                              text("Leave this off to paste the same item again with ⌘V.", note: true)])
         ])
-        grid.rowSpacing = 18
-        grid.columnSpacing = 12
-        grid.column(at: 0).xPlacement = .trailing
-        for i in 0..<grid.numberOfRows { grid.row(at: i).yPlacement = .top }
-        grid.translatesAutoresizingMaskIntoConstraints = false
-
-        let content = NSView()
-        content.addSubview(grid)
-        NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
-            grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 28),
-            grid.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -36),
-            grid.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
+        let history = page([
+            group("Storage", [row("History size", limit), row("Remove unused items", forget), row("Disk space", diskLimit),
+                              text("Pinned items are exempt from these limits.", note: true)]),
+            group("Clear History", [row("Remove all unpinned items", clearBtn),
+                                    text("Pinned items stay available. You can’t undo this action.", note: true)])
         ])
-        window?.contentView = content
+        let privacy = page([
+            group("Sensitive Content", [row("Skip likely passwords and tokens", skipSecrets),
+                                        text("When off, detected secrets are saved and masked in history.", note: true),
+                                        text("Items marked as concealed by other apps are always skipped.", note: true)]),
+            group("Ignored Apps", [text("Pastefin skips new copies from these apps.", note: true), scroll,
+                                   NSStackView(views: [plusMinus, NSView()])]),
+            text("History is encrypted on this Mac. The key is stored in Keychain.", note: true)
+        ])
+        populateAccounts([])
+        account.target = self
+        account.action = #selector(chooseAccount)
+        account.widthAnchor.constraint(lessThanOrEqualToConstant: 310).isActive = true
+        result.font = .systemFont(ofSize: 12)
+        result.textColor = .secondaryLabelColor
+        result.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        result.stringValue = "Choose an account with access to akhromets/pastefin."
+        testAccess.title = "Test Access"
+        testAccess.bezelStyle = .rounded
+        testAccess.target = self
+        testAccess.action = #selector(verifyAccess)
+        let reload = NSButton(title: "Reload Accounts", target: self, action: #selector(refreshAccounts))
+        let updates = page([
+            group("Private GitHub Releases", [row("Update account", account),
+                text("This choice only affects Pastefin. Your terminal account stays active.", note: true),
+                result, NSStackView(views: [reload, NSView(), testAccess])]),
+            text("Missing an account? Run gh auth login in Terminal, then reload.", note: true)
+        ])
+        sections = [general, history, privacy, updates]
+        let toolbar = NSToolbar(identifier: "PastefinSettings")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        window?.toolbarStyle = .preference
+        window?.toolbar = toolbar
+        window?.standardWindowButton(.toolbarButton)?.isHidden = true
         refresh()
-        accessRow.isHidden = Paster.isTrusted || !Settings.shared.autoPaste
-        fitWindow()
+        displaySection(0)
     }
 }

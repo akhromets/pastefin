@@ -17,7 +17,7 @@ enum HUD {
 
         p.contentView?.layoutSubtreeIfNeeded()
         let fit = box.fittingSize
-        let size = NSSize(width: max(220, fit.width + 40), height: fit.height + 24)
+        let size = NSSize(width: max(210, fit.width + 48), height: fit.height + 24)
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let f = screen?.visibleFrame {
             p.setFrame(NSRect(x: f.midX - size.width / 2, y: f.minY + 90, width: size.width, height: size.height), display: true)
@@ -28,7 +28,7 @@ enum HUD {
         hideWork?.cancel()
         let w = DispatchWorkItem {
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.25
+                ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
                 p.animator().alphaValue = 0
             }, completionHandler: { if p.alphaValue == 0 { p.orderOut(nil) } })
         }
@@ -50,7 +50,7 @@ enum HUD {
         fx.material = .hudWindow
         fx.state = .active
         fx.wantsLayer = true
-        fx.layer?.cornerRadius = 12
+        fx.layer?.cornerRadius = 16
         fx.layer?.masksToBounds = true
         p.contentView = fx
 
@@ -58,12 +58,16 @@ enum HUD {
         title.font = .systemFont(ofSize: 14, weight: .semibold)
         title.alignment = .center
         let detail = NSTextField(labelWithString: "")
-        detail.font = .systemFont(ofSize: 11.5)
+        detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
         detail.alignment = .center
         let stack = NSStackView(views: [title, detail])
         stack.orientation = .vertical
-        stack.spacing = 2
+        for line in [title, detail] {
+            line.lineBreakMode = .byTruncatingTail
+            line.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
+        }
+        stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
         fx.addSubview(stack)
         NSLayoutConstraint.activate([

@@ -8,9 +8,23 @@ final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func sendEvent(_ event: NSEvent) {
+        // A retained panel has returned keyboard focus to the destination.
+        // Let the first click both focus the panel and operate the clicked control.
+        if event.type == .leftMouseDown && !isKeyWindow { makeKey() }
         if event.type == .keyDown || event.type == .flagsChanged, let h = keyHandler, h(event) { return }
         super.sendEvent(event)
     }
+}
+
+private final class HistoryTable: NSTableView {
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let index = row(at: point)
+        if index >= 0, let view = rowView(atRow: index, makeIfNecessary: false) as? AlwaysActiveRowView,
+           view.heading != nil, point.y < rect(ofRow: index).minY + AlwaysActiveRowView.headingHeight { return }
+        super.mouseDown(with: event)
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
@@ -18,20 +32,46 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private let paster: Paster
     private let queue: QueueController
     lazy var shelf = Shelf(store: store, paster: paster, queue: queue)
-    private let floatButton = NSButton()
+    private let modeBar = NSStackView()
+    private let modeTitle = NSTextField(labelWithString: "")
+    private let cancelButton = NSButton()
+    private enum SelectionGoal { case sequence, floating }
+    private var goal: SelectionGoal?
+    private var picking: Bool { goal != nil }
+    private var keeping = false
+    private let selectButton = NSButton()
+    private let previewButton = NSButton()
+    private let cardsButton = NSButton()
+    private let dismissButton = NSButton()
+    private let previewBox = InsetSurface()
+    private let divider = NSBox()
+    private var listWidth: NSLayoutConstraint!
+    private var fullWidth: NSLayoutConstraint!
+    private var previewEdge: NSLayoutConstraint!
+    private var picks: [ClipItem] = []
+    private let layoutDefaults: UserDefaults
+    private enum LayoutKey {
+        static let pins = "history.expandedPins"
+        static let cards = "history.largeRows"
+        static let preview = "history.previewPane"
+    }
+    private var cards = false
+    private var previewing = false
+    private let hint = NSTextField(labelWithString: "")
     private let seriesButton = NSButton()
-    private let pasteButton = NSButton()
+    private let floatButton = NSButton()
 
     private var panel: KeyPanel!
     private let search = NSTextField()
-    private let table = NSTableView()
+    private let table = HistoryTable()
     private let previewScroll = NSTextView.scrollableTextView()
     private var previewText: NSTextView { previewScroll.documentView as! NSTextView }
     private let previewImage = NSImageView()
+    private let previewTitle = NSTextField(labelWithString: "")
     private let meta = NSTextField(labelWithString: "")
     private let emptyLabel = NSTextField(labelWithString: "")
     private let queueBadge = NSTextField(labelWithString: "")
-    // Quiet chrome: two tabs, one filter button, one "…" in the preview. Everything else is in the right-click menu.
+    // History toolbar and contextual actions.
     private let filterBtn = NSButton()
     private let moreBtn = NSButton()
     private let renameSave = NSButton(title: "Done", target: nil, action: nil)
@@ -40,7 +80,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private var revealedID: UUID?
     static let rowDragType = NSPasteboard.PasteboardType("dev.local.clipstack.row")
 
-    /// One list: pinned items first (always visible), a hairline, then recent copies.
+    /// Section headings share their first row so shortcuts still address the same items.
     private var rows: [ClipItem] = []
     private let undoBtn = NSButton()
     private var undoTimer: Timer?
@@ -54,6 +94,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private var scope: HistoryStore.Scope = .all
     private var appFilter: String?
     /// While set, the search box edits this item's name instead of searching.
+    private var suppressRowAction = false
     private var renaming: ClipItem?
     private var savedQuery = ""
     /// Optional content-type filter (text / links / images / files) on top of the tab.
@@ -72,7 +113,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     var isVisible: Bool { panel?.isVisible ?? false }
     var isKey: Bool { panel?.isKeyWindow ?? false }
 
-    init(store: HistoryStore, paster: Paster, queue: QueueController) {
+    init(store: HistoryStore, paster: Paster, queue: QueueController, layoutDefaults: UserDefaults = .standard) {
+        self.layoutDefaults = layoutDefaults
         self.store = store
         self.paster = paster
         self.queue = queue
@@ -90,6 +132,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     /// and letting go of ⇧⌘ pastes it (like ⌘Tab). So ⇧⌘V V = the previous copy.
     func hotKeyPressed() {
         guard isVisible else { show(); return }
+        if !isKey {
+            paster.target = PasteTarget.current
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(search)
+            return
+        }
+        if picking { return }
         moveSelection(1, extend: false)
         pasteOnRelease = true
         if !Self.hotKeyModifiersHeld(NSEvent.modifierFlags) { releasePaste() }
@@ -114,7 +163,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         pasteOnRelease = false
         renaming = nil
         scope = .all
-        pinsExpanded = false
+        pinsExpanded = layoutDefaults.bool(forKey: LayoutKey.pins)
+        previewing = layoutDefaults.bool(forKey: LayoutKey.preview)
+        cards = layoutDefaults.bool(forKey: LayoutKey.cards)
+        applyCardStyle()
         appFilter = nil
         kindFilter = nil
         showNumbers = false
@@ -122,12 +174,14 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         search.stringValue = ""
         reload(keepSelection: false)
         refreshChrome()
-        panel.setContentSize(NSSize(width: 760, height: 514))
+        resizePanel()
+        if !rows.isEmpty { table.scrollRowToVisible(0) }
+        if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
         let screen = Self.screenOfFrontWindow()
             ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let f = screen?.visibleFrame {
             let size = panel.frame.size
-            panel.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.minY + f.height * 0.62 - size.height / 2))
+            panel.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: max(f.minY, min(f.maxY - size.height, f.minY + f.height * 0.62 - size.height / 2))))
         }
         if takeFocus {
             paster.target = PasteTarget.current
@@ -162,20 +216,207 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         pasteOnRelease = false
         renaming = nil
         revealedID = nil
+        keeping = false
+        previewing = false
+        previewButton.state = .off
+        goal = nil
+        picks.removeAll()
         panel.orderOut(nil)
     }
 
-    func windowDidResignKey(_ notification: Notification) { close() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        paster.target = PasteTarget.current
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard keeping else {
+            if isVisible { close() }
+            return
+        }
+        pasteOnRelease = false
+        revealedID = nil
+        showNumbers = false
+        redrawRows()
+        updatePreview()
+    }
+
+    private func returnFocusAfterPick() {
+        if !isKey { paster.target = PasteTarget.current }
+        guard keeping else { close(); return }
+        revealedID = nil
+        // Return keyboard focus to the destination without reactivating Pastefin.
+        if isKey {
+            panel.orderOut(nil)
+            panel.orderFront(nil)
+        }
+        updatePreview()
+    }
+
+    private func resizePanel() {
+        let old = panel.frame
+        previewButton.state = previewing ? .on : .off
+        previewButton.toolTip = previewing ? "Hide preview pane" : "Show preview pane"
+        previewButton.layer?.backgroundColor = previewing ? NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor : nil
+        previewButton.contentTintColor = previewing ? .controlAccentColor : .secondaryLabelColor
+        let width: CGFloat = previewing ? 860 : 540
+        previewBox.isHidden = !previewing
+        divider.isHidden = !previewing
+        fullWidth.isActive = false
+        previewEdge.isActive = previewing
+        listWidth.isActive = previewing
+        fullWidth.isActive = !previewing
+        panel.setContentSize(NSSize(width: width, height: 540))
+        if let screen = panel.screen {
+            let area = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: max(area.minX, min(old.minX, area.maxX - width)), y: old.minY))
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        table.sizeLastColumnToFit()
+    }
+
+    @objc private func togglePreview() {
+        layoutDefaults.set(!previewing, forKey: LayoutKey.preview)
+        changePreview()
+    }
+
+    // Revealing a secret or entering repeat mode affects only the current session.
+    private func changePreview() {
+        previewing.toggle()
+        revealedID = nil
+        resizePanel()
+        updatePreview()
+    }
+
+    @objc private func toggleCards() {
+        cards.toggle()
+        layoutDefaults.set(cards, forKey: LayoutKey.cards)
+        let selection = table.selectedRowIndexes
+        applyCardStyle()
+        table.reloadData()
+        table.selectRowIndexes(selection, byExtendingSelection: false)
+        if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
+    }
+
+    private func applyCardStyle() {
+        cardsButton.state = cards ? .on : .off
+        cardsButton.toolTip = cards ? "Show compact list" : "Show larger thumbnails and details"
+        cardsButton.layer?.backgroundColor = cards ? NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor : nil
+        cardsButton.contentTintColor = cards ? .controlAccentColor : .secondaryLabelColor
+        table.rowHeight = cards ? 84 : 36
+    }
+
+    @objc private func dismissPanel() { close() }
+
+    @objc private func pasteOptions() {
+        pasteOptionsMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: selectButton.bounds.height + 5), in: selectButton)
+    }
+
+    private func pasteOptionsMenu() -> NSMenu {
+        let menu = NSMenu()
+        let automatic = paster.canAutoPaste
+        func option(_ title: String, _ detail: String, _ symbol: String, _ action: Selector, key: String = "") {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            if #available(macOS 14.4, *) { item.subtitle = detail }
+            else { item.toolTip = detail }
+        }
+        option("Keep History Open", automatic ? "Click any item to paste it as often as you like." : "Click an item to copy it, then press ⌘V in your app.",
+               "macwindow.on.rectangle", #selector(toggleKeeping), key: "k")
+        option("Open a Small Window…", "Choose up to 9 items to reuse above other windows.",
+               "rectangle.on.rectangle", #selector(chooseFloating))
+        option("Paste in Order…", Paster.isTrusted ? (automatic ? "Paste the first item now, then press ⌘V for each next item." : "Choose the order, then press ⌘V for each item.") : "Choose a sequence. Requires Accessibility access.",
+               "list.number", #selector(togglePicking), key: "l")
+        return menu
+    }
+
+    @objc private func toggleKeeping() {
+        if picking { endSelection() }
+        keeping.toggle()
+        if keeping && previewing { changePreview() }
+        updatePreview()
+    }
+
+    @objc private func chooseFloating() { beginSelection(.floating) }
+
+    @objc private func togglePicking() {
+        if picking { endSelection() } else { beginSelection(.sequence) }
+    }
+
+    private func beginSelection(_ purpose: SelectionGoal) {
+        goal = purpose
+        picks.removeAll()
+        reload(keepSelection: true)
+        updatePreview()
+    }
+
+    @objc private func endSelection() {
+        goal = nil
+        picks.removeAll()
+        reload(keepSelection: true)
+        updatePreview()
+    }
+
+    private func pick(_ item: ClipItem) {
+        if let index = picks.firstIndex(where: { $0.id == item.id }) { picks.remove(at: index) }
+        else if goal == .floating && picks.count == 9 { HUD.show("Choose up to 9 items"); return }
+        else { picks.append(item) }
+        redrawRows()
+        updatePreview()
+    }
+
+    private func redrawRows() {
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.length > 0 else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)), columnIndexes: [0])
+    }
 
     #if DEBUG
     /// Debug builds only: render the panel to PNGs for layout checks (no screen-recording permission needed).
     func debugSnapshots(prefix: String) {
         func shot(_ name: String) {
+            panel.contentView?.layoutSubtreeIfNeeded()
             guard let v = panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
             v.cacheDisplay(in: v.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: prefix + name + ".png"))
         }
         shot("-all")
+        for index in [0, recentStart] where rows.indices.contains(index) {
+            let rect = table.rect(ofRow: index)
+            let point = table.convert(NSPoint(x: 44, y: rect.minY + 12), to: nil)
+            let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                         timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                         eventNumber: 1, clickCount: 1, pressure: 1)!
+            table.mouseDown(with: down)
+            precondition(table.selectedRow == recentStart)
+            let payload = tableView(table, pasteboardWriterForRow: index) as? NSPasteboardItem
+            precondition(payload?.string(forType: .string) == store.fullText(rows[index]))
+        }
+        if let sample = rows.first { editor.snapshot(sample, path: prefix + "-editor.png") }
+
+        toggleKeeping(); shot("-repeat"); toggleKeeping()
+        chooseFloating()
+        for row in [6,7] where rows.indices.contains(row) { pick(rows[row]) }
+        shot("-float")
+        endSelection()
+        // Exercise AppKit dispatch. Calling the selectors directly misses NSButton state changes.
+        cardsButton.performClick(nil)
+        precondition(cards && cardsButton.state == .on && table.rowHeight == 84)
+        shot("-cards")
+        cardsButton.performClick(nil)
+        precondition(!cards && cardsButton.state == .off && table.rowHeight == 36)
+        previewButton.performClick(nil)
+        precondition(previewing && !previewBox.isHidden && panel.frame.width == 860)
+        previewButton.performClick(nil)
+        precondition(!previewing && previewBox.isHidden && panel.frame.width == 540)
+        togglePicking()
+        for row in [7,6,8] where rows.indices.contains(row) { pick(rows[row]) }
+        if rows.indices.contains(8) { table.selectRowIndexes([8], byExtendingSelection: false) }
+        shot("-multi")
+        togglePicking()
+        togglePreview()
+        table.scrollRowToVisible(0)
+        shot("-preview")
         if let i = rows.firstIndex(where: { $0.isSecret }) { table.selectRowIndexes([i], byExtendingSelection: false); shot("-secret") }
         if let i = rows.firstIndex(where: { $0.kind == .image }) { table.selectRowIndexes([i], byExtendingSelection: false); shot("-image") }
         table.selectRowIndexes([recentStart], byExtendingSelection: false)
@@ -187,7 +428,30 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             table.selectRowIndexes([recentStart + 1], byExtendingSelection: false)
             deleteSelected(); shot("-undo"); undoDelete(); shot("-undone")
         }
-        pinsExpanded = true; reload(keepSelection: false); shot("-expanded"); pinsExpanded = false; reload(keepSelection: false)
+        // Exercise both directions through real buttons and a fresh panel instance.
+        if !hiddenPins.isEmpty {
+            func foldControl(_ controller: PanelController) -> NSButton {
+                let row = Self.collapsedPins - 1
+                let cell = controller.table.view(atColumn: 0, row: row, makeIfNecessary: true) as! ClipCell
+                precondition(!cell.moreBtn.isHidden)
+                return cell.moreBtn
+            }
+            foldControl(self).performClick(nil)
+            precondition(pinsExpanded && hiddenPins.isEmpty)
+            shot("-expanded")
+            cardsButton.performClick(nil)
+            close()
+            let next = PanelController(store: store, paster: paster, queue: queue, layoutDefaults: layoutDefaults)
+            next.show(takeFocus: false)
+            precondition(next.pinsExpanded && next.cards && next.previewing && next.revealedID == nil)
+            foldControl(next).performClick(nil)
+            next.cardsButton.performClick(nil)
+            next.previewButton.performClick(nil)
+            next.close()
+            show(takeFocus: false)
+            precondition(!pinsExpanded && !hiddenPins.isEmpty && !cards && !previewing)
+            print("PASS layout persistence and collapse")
+        }
         table.selectRowIndexes([0], byExtendingSelection: false); shot("-pinned")
     }
     #endif
@@ -210,13 +474,14 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         if !pinsExpanded, query.isEmpty, scope != .pinned, appFilter == nil, kindFilter == nil,
            pins.count > Self.collapsedPins + 1 {   // folding away a single pin saves nothing
             let extra = pins.dropFirst(Self.collapsedPins)
-            if extra.contains(where: { selectedIDs.contains($0.id) }) {
+            if keepSelection && extra.contains(where: { selectedIDs.contains($0.id) }) {
                 pinsExpanded = true   // e.g. you just pinned it: don't hide what you're looking at
             } else {
                 hiddenPins = Array(extra)
                 pins = Array(pins.prefix(Self.collapsedPins))
             }
         }
+        if picking { picks.removeAll { pick in !store.items.contains(where: { $0 === pick }) } }
         rows = pins + recent
         pinCount = pins.count
         table.reloadData()
@@ -228,6 +493,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         // Start on the newest copy (pins are right above it); when searching, on the best match.
         if idx.isEmpty, !rows.isEmpty { idx.insert(query.isEmpty && recentStart < rows.count ? recentStart : 0) }
         table.selectRowIndexes(idx, byExtendingSelection: false)
+        if !keepSelection && !rows.isEmpty { table.scrollRowToVisible(0) }
         if let f = idx.first { table.scrollRowToVisible(f) }
         updatePreview()
         moreBtn.isHidden = rows.isEmpty || renaming != nil
@@ -244,7 +510,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         guard !items.isEmpty else { return }
         if queue.isActive { queue.stop() }
         let plain = Settings.shared.plainByDefault != invertPlain
-        close()
+        returnFocusAfterPick()
         if items.count == 1 {
             paster.paste(items[0], plain: plain)
         } else {
@@ -259,14 +525,12 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     }
 
     @objc private func floatSelection() {
-        let picks = selectedItems
+        let picks = picking ? self.picks : selectedItems
         guard !picks.isEmpty else { return }
         guard picks.count <= 9 else { HUD.show("Select up to 9 items"); return }
         close()
         shelf.show(picks)
     }
-
-    @objc private func useSelection() { pasteSelected(invertPlain: false) }
 
     @objc private func recentMenu() {
         let menu = NSMenu()
@@ -276,7 +540,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             item.submenu = reviewMenu(clips)
         }
         if menu.items.isEmpty { HUD.show("Copy at least two items first"); return }
-        menu.popUp(positioning: nil, at: .zero, in: seriesButton)
+        menu.popUp(positioning: nil, at: .zero, in: search)
     }
 
     private func reviewMenu(_ clips: [ClipItem]) -> NSMenu {
@@ -300,8 +564,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             HUD.show("Copies changed", detail: "Review the order again")
             return
         }
+        if !isKey { paster.target = PasteTarget.current }
         close()
-        queue.begin(with: clips, pasteFirst: true)
+        queue.begin(with: clips, pasteFirst: paster.canAutoPaste)
     }
 
     private func paste(at index: Int) {
@@ -314,7 +579,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         let items = selectedItems
         guard !items.isEmpty else { return }
         if queue.isActive { queue.stop() }
-        close()
+        returnFocusAfterPick()
         if items.count == 1 {
             paster.write(items[0], plain: Settings.shared.plainByDefault)
         } else {
@@ -326,6 +591,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     /// What ⇧↩ will paste one by one: the selected items, or — with one item selected —
     /// that item and everything copied after it. Always in the order you copied them.
     private var seriesForSelection: [ClipItem] {
+        if picking { return picks }
         var items = selectedItems
         if items.count == 1, let row = table.selectedRowIndexes.first, row >= recentStart {
             items = Array(rows[recentStart...row])
@@ -337,14 +603,16 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     /// Pastes the first item of the series now; each next ⌘V pastes the next one.
     private func pasteSeries() {
+        if goal == .sequence && !Paster.isTrusted { Paster.requestAccessibility(); return }
         let items = seriesForSelection
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !picking || items.count > 1 else { return }
+        if !isKey { paster.target = PasteTarget.current }
         if queue.isActive { queue.stop() }
         close()
         if items.count == 1 {
             paster.paste(items[0], plain: Settings.shared.plainByDefault)
         } else {
-            queue.begin(with: items, pasteFirst: true)
+            queue.begin(with: items, pasteFirst: paster.canAutoPaste)
         }
     }
 
@@ -402,8 +670,17 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         table.scrollRowToVisible(next)
     }
 
+    @objc private func clicked() {
+        let row = table.clickedRow
+        guard !suppressRowAction, rows.indices.contains(row) else { return }
+        if picking { pick(rows[row]); return }
+        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        guard flags.intersection([.command, .shift, .control]).isEmpty, selectedItems.count == 1 else { return }
+        if !previewing && renaming == nil { pasteSelected(invertPlain: flags.contains(.option)) }
+    }
+
     @objc private func doubleClicked() {
-        if table.clickedRow >= 0 { pasteSelected(invertPlain: false) }
+        if previewing && !picking && table.clickedRow >= 0 { pasteSelected(invertPlain: false) }
     }
 
     // MARK: - Keyboard
@@ -446,21 +723,21 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         }
 
         switch Int(e.keyCode) {
-        case kVK_Tab: return true
+        case kVK_Tab: return false
+        case kVK_Space where !cmd && !ctrl && !opt && renaming == nil && (search.stringValue.isEmpty || shift):
+            togglePreview(); return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
-            if shift { pasteSeries() } else { pasteSelected(invertPlain: opt) }
+            if goal == .floating && shift { floatSelection() }
+            else if picking && !shift {
+                if let item = selectedItems.first { pick(item) }
+            } else if shift { pasteSeries() } else { pasteSelected(invertPlain: opt) }
             return true
         case kVK_DownArrow: moveSelection(1, extend: shift); return true
         case kVK_UpArrow: moveSelection(-1, extend: shift); return true
         case kVK_PageDown: moveSelection(8, extend: shift); return true
         case kVK_PageUp: moveSelection(-8, extend: shift); return true
         case kVK_Escape:
-            if !search.stringValue.isEmpty {
-                search.stringValue = ""
-                reload(keepSelection: false)
-            } else {
-                close()
-            }
+            close()
             return true
         default: break
         }
@@ -478,14 +755,19 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
                     if queue.isActive { queue.stop() }
                     paster.paste(only, plain: Settings.shared.plainByDefault)
                 } else {
-                    reviewMenu(clips).popUp(positioning: nil, at: .zero, in: seriesButton)
+                    reviewMenu(clips).popUp(positioning: nil, at: .zero, in: search)
                 }
+            } else if picking {
+                if rows.indices.contains(n) { pick(rows[n]) }
             } else {
                 paste(at: n)
             }
             return true
         }
         switch Int(e.keyCode) {
+        case kVK_ANSI_F: panel.makeFirstResponder(search); search.currentEditor()?.selectAll(nil); return true
+        case kVK_ANSI_K: toggleKeeping(); return true
+        case kVK_ANSI_L: togglePicking(); return true
         case kVK_ANSI_D:
             if shift { floatRecent() } else { floatSelection() }
             return true
@@ -648,6 +930,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     private func toggleReveal() {
         guard let it = selectedItems.first, it.isSecret else { return }
+        if !previewing { changePreview() }
         revealedID = revealedID == it.id ? nil : it.id
         updatePreview()
     }
@@ -670,13 +953,16 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             menu.addItem(mi)
             return mi
         }
-        _ = add(single ? "Paste" : "Paste Together (\(items.count))", #selector(pasteAction), key: "\r", symbol: "arrow.down.doc")
+        let verb = paster.canAutoPaste ? "Paste" : "Copy"
+        _ = add(single ? verb : "\(verb) Together (\(items.count))", #selector(pasteAction), key: "\r", symbol: "arrow.down.doc")
         if items.allSatisfy(\.isTextual) {
             _ = add(Settings.shared.plainByDefault ? "Paste with Formatting" : "Paste as Plain Text",
                     #selector(pasteAltAction), key: "\r", mods: .option, symbol: "textformat")
         }
+        _ = add("Keep Last Four on Screen", #selector(floatRecent), key: "d", mods: [.command, .shift])
+        _ = add("Recent Copies in Order…", #selector(recentMenu))
         let n = seriesForSelection.count
-        if n > 1 { _ = add("Paste in Order (\(n)) — then ⌘V for each next", #selector(seriesAction), key: "\r", mods: .shift, symbol: "list.number") }
+        if goal != .floating && n > 1 { _ = add("Paste in Order (\(n)) — then ⌘V for each next", #selector(seriesAction), key: "\r", mods: .shift, symbol: "list.number") }
         if single, it.isTextual, it.textLength < 200_000 {
             let ts = Transform.applicable(to: store.fullText(it))
             if !ts.isEmpty {
@@ -697,7 +983,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             _ = add("Paste Text from Image", #selector(pasteOCRAction), symbol: "text.viewfinder")
             _ = add("Copy Text from Image", #selector(copyOCRAction))
         }
-        _ = add("Add to Floating Shelf", #selector(floatSelection), key: "d", mods: .command, symbol: "rectangle.on.rectangle")
+        _ = add("Keep Selected Items on Screen", #selector(floatSelection), key: "d", mods: .command, symbol: "rectangle.on.rectangle")
         _ = add("Copy Without Pasting", #selector(copyAction), key: "c", mods: .command, symbol: "doc.on.doc")
         menu.addItem(.separator())
         _ = add(it.pinned ? "Unpin" : "Pin", #selector(pinAction), key: "p", mods: .command, symbol: it.pinned ? "pin.slash" : "pin")
@@ -794,37 +1080,64 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     // MARK: - Table
 
+    private func heading(at index: Int) -> String? {
+        if index == 0 && pinCount > 0 { return "Pinned" }
+        if index == pinCount { return search.stringValue.isEmpty ? "Recent" : "Matches" }
+        return nil
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        tableView.rowHeight + (heading(at: row) == nil ? 0 : AlwaysActiveRowView.headingHeight)
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let v = AlwaysActiveRowView()
-        v.hairlineBelow = row == pinCount - 1 && pinCount < rows.count   // separates pins from recent copies
+        v.outlineOnly = picking
+        v.heading = heading(at: row)
         return v
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = (tableView.makeView(withIdentifier: ClipCell.id, owner: nil) as? ClipCell) ?? ClipCell()
         let item = rows[row]
+        cell.offset.constant = heading(at: row) == nil ? 0 : AlwaysActiveRowView.headingHeight / 2
+        cell.age.stringValue = !cards && !item.pinned && !picking && !showNumbers ? timeFmt.localizedString(for: item.date, relativeTo: Date()) : ""
         cell.title.stringValue = item.listTitle
         let named = !(item.name ?? "").isEmpty
         cell.title.font = .systemFont(ofSize: 13, weight: named ? .semibold : (item.kind == .link ? .medium : .regular))
+        let rank = picks.firstIndex { $0.id == item.id }
         cell.shortcut.stringValue = showNumbers && row < 9 ? "⌘\(row + 1)" : ""
+        cell.configureChoice(picking: picking, rank: rank, numbered: goal == .sequence)
+        cell.actionTitle = picking || showNumbers ? "" : (paster.canAutoPaste ? "Paste  ↩" : "Copy  ↩")
+        cell.onUse = { [weak self, weak item] in
+            guard let self, let item, !self.picking, self.selectedItems.contains(where: { $0 === item }) else { return }
+            self.pasteSelected(invertPlain: false)
+        }
+        cell.shortcut.textColor = picking ? .labelColor : .secondaryLabelColor
+        cell.setAccessibilityLabel([item.listTitle, rank.map { "Selected, number \($0 + 1)" }].compactMap { $0 }.joined(separator: ", "))
+        cell.setCard(cards, detail: cards ? metaLine(item) : "")
         cell.pin.isHidden = !item.pinned
-        let foldsHere = item.pinned && row == pinCount - 1 && !hiddenPins.isEmpty
+        let canCollapse = pinsExpanded && pinCount > Self.collapsedPins + 1 && search.stringValue.isEmpty &&
+            scope == .all && appFilter == nil && kindFilter == nil
+        let foldsHere = item.pinned && (canCollapse ? row == Self.collapsedPins - 1 :
+            (row == pinCount - 1 && !hiddenPins.isEmpty))
         cell.moreBtn.isHidden = !foldsHere
         if foldsHere {
             cell.pin.isHidden = true
             cell.moreCount = hiddenPins.count
-            cell.moreBtn.toolTip = "Show \(hiddenPins.count) more pinned: "
+            cell.moreBtn.toolTip = canCollapse ? "Show fewer pinned items" : "Show \(hiddenPins.count) more pinned: "
                 + hiddenPins.prefix(6).map(\.listTitle).joined(separator: ", ") + (hiddenPins.count > 6 ? "…" : "")
             cell.onMore = { [weak self] in
                 guard let self else { return }
-                self.pinsExpanded = true
-                self.reload(keepSelection: true)
+                self.pinsExpanded = !canCollapse
+                self.layoutDefaults.set(self.pinsExpanded, forKey: LayoutKey.pins)
+                self.reload(keepSelection: !canCollapse)
             }
         }
         // Pinned items are what you use every day: no one-click delete for them (right-click → Delete still works).
-        cell.canDelete = !item.pinned
+        cell.canDelete = !item.pinned && !picking
         cell.onDelete = { [weak self, weak item] in
             guard let self, let item else { return }
             self.store.remove(item)
@@ -836,16 +1149,22 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             cell.setHover(false)
         }
         cell.icon.image = icon(for: item)
+        cell.tint = cell.icon.image?.isTemplate == true ? item.visual.color : nil
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if renaming != nil { finishRename(save: true) }   // clicking elsewhere keeps what you typed, like Finder
+        if renaming != nil {
+            suppressRowAction = true
+            DispatchQueue.main.async { [weak self] in self?.suppressRowAction = false }
+            finishRename(save: true)
+        }
         if let r = revealedID, !selectedItems.contains(where: { $0.id == r }) { revealedID = nil }
         updatePreview()
     }
 
     private func icon(for item: ClipItem) -> NSImage? {
+        if item.isSecret { return NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "Hidden") }
         if item.kind == .image {
             let key = item.id as NSUUID
             if let t = thumbCache.object(forKey: key) { return t }
@@ -855,7 +1174,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             return NSWorkspace.shared.icon(forFile: String(first))
         }
         if let bid = item.sourceBundleID, let img = appIcon(bid) { return img }
-        let symbol = item.kind == .link ? "link" : "doc.text"
+        let symbol = item.visual.symbol
         return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
     }
 
@@ -871,9 +1190,31 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     private func updatePreview() {
         let items = selectedItems
-        floatButton.isEnabled = !items.isEmpty
-        pasteButton.isEnabled = !items.isEmpty
-        pasteButton.title = paster.canAutoPaste ? "Paste  ↩" : "Copy  ↩"
+        let automatic = paster.canAutoPaste
+        modeBar.isHidden = !picking && !keeping
+        selectButton.isHidden = picking || keeping || renaming != nil
+        seriesButton.isHidden = goal != .sequence
+        floatButton.isHidden = goal != .floating
+        seriesButton.isEnabled = !Paster.isTrusted || picks.count >= 2
+        floatButton.isEnabled = !picks.isEmpty
+        floatButton.title = "Open Small Window"
+        cancelButton.title = picking ? "Cancel" : "Done"
+        cancelButton.action = picking ? #selector(endSelection) : #selector(dismissPanel)
+        switch goal {
+        case .sequence:
+            modeTitle.stringValue = picks.count < 2 ? "Click items in the order you want" : "\(picks.count) items selected in order"
+            hint.stringValue = !Paster.isTrusted ? "Requires Accessibility access for Pastefin." :
+                (automatic ? "Press ⌘V for each remaining item." : "Press ⌘V once per item in your app.")
+            seriesButton.title = Paster.isTrusted ? (automatic ? "Paste first" : "Start sequence") : "Enable access…"
+        case .floating:
+            modeTitle.stringValue = "Choose items to keep on screen  ·  \(picks.count) of 9"
+            hint.stringValue = "Click any of them later, in any order."
+        case nil:
+            modeTitle.stringValue = "History stays open"
+            let click = previewing ? "Double-click" : "Click"
+            hint.stringValue = automatic ? "\(click) any item to paste it again. Done closes history." :
+                "\(click) to copy, then press ⌘V in your app."
+        }
         emptyLabel.isHidden = !rows.isEmpty
         if rows.isEmpty {
             if store.items.isEmpty {
@@ -884,9 +1225,12 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
                 emptyLabel.stringValue = "No matches"
             }
         }
-        guard let item = items.first else {
+        guard previewing, let item = items.first else {
+            previewText.string = ""
+            previewImage.image = nil
             previewScroll.isHidden = true
             previewImage.isHidden = true
+            previewTitle.stringValue = ""
             meta.stringValue = ""
             return
         }
@@ -894,6 +1238,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             previewImage.isHidden = true
             previewScroll.isHidden = false
             setPreviewText(items.map { $0.isSecret ? $0.maskedText : store.fullText($0) }.joined(separator: "\n"), mono: false)
+            previewTitle.stringValue = "Selection"
             meta.stringValue = "\(items.count) selected"
             return
         }
@@ -914,7 +1259,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             }
             previewText.scrollToBeginningOfDocument(nil)
         }
-        meta.stringValue = metaLine(item)
+        let action = automatic ? "Double-click a row to paste" : "Double-click a row to copy"
+        previewTitle.stringValue = [item.isSecret ? "Hidden" : item.kindLabel, item.sourceName].compactMap { $0 }.joined(separator: "  ·  ")
+        meta.stringValue = picking ? metaLine(item) : action + "  ·  " + timeFmt.localizedString(for: item.date, relativeTo: Date())
 
     }
 
@@ -942,6 +1289,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     private func refreshChrome() {
         renameSave.isHidden = renaming == nil
+        selectButton.isHidden = keeping || picking || renaming != nil
         if renaming != nil {
             queueBadge.isHidden = true
             search.placeholderString = "Name, e.g. SQL: active orders"
@@ -956,27 +1304,27 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         if let pausedUntil = (NSApp.delegate as? AppDelegate)?.monitor.pausedUntil, pausedUntil > Date() {
             search.placeholderString = "Recording paused — search history"
         } else {
-            search.placeholderString = "Search"
+            search.placeholderString = "Search history"
         }
     }
 
     // MARK: - Layout
 
     private func build() {
-        panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 514),
+        panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
                          styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
                          backing: .buffered, defer: false)
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = false
+        panel.isMovableByWindowBackground = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.delegate = self
-        // Fixed size: content (a big image, a long line) must never resize or shift the window.
-        panel.contentMinSize = NSSize(width: 760, height: 514)
-        panel.contentMaxSize = NSSize(width: 760, height: 514)
+        // Only the preview toggle changes the width.
+        panel.contentMinSize = NSSize(width: 540, height: 540)
+        panel.contentMaxSize = NSSize(width: 860, height: 540)
         for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { panel.standardWindowButton(b)?.isHidden = true }
         panel.keyHandler = { [weak self] e in self?.handleKey(e) ?? false }
 
@@ -993,7 +1341,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         search.isBordered = false
         search.drawsBackground = false
         search.focusRingType = .none
-        search.font = .systemFont(ofSize: 20)
+        search.font = .systemFont(ofSize: 14)
         search.delegate = self
         search.cell?.isScrollable = true
         search.cell?.wraps = false
@@ -1012,8 +1360,48 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         filterBtn.target = self
         filterBtn.action = #selector(filterClicked)
         filterBtn.refusesFirstResponder = true
-        let header = NSStackView(views: [glass, search, queueBadge, renameSave, filterBtn])
-        header.spacing = 10
+        func iconButton(_ b: NSButton, _ image: String, _ label: String, _ sel: Selector) {
+            b.image = NSImage(systemSymbolName: image, accessibilityDescription: label)
+            b.imagePosition = .imageOnly
+            b.setAccessibilityLabel(label)
+            b.toolTip = label
+            b.isBordered = false
+            b.refusesFirstResponder = true
+            b.target = self
+            b.action = sel
+        }
+        iconButton(cardsButton, "photo.on.rectangle", "Large thumbnails", #selector(toggleCards))
+        iconButton(previewButton, "sidebar.right", "Preview pane", #selector(togglePreview))
+        iconButton(dismissButton, "xmark.circle", "Close (Esc)", #selector(dismissPanel))
+        for b in [filterBtn, cardsButton, previewButton, dismissButton, moreBtn] {
+            b.widthAnchor.constraint(equalToConstant: 28).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        }
+        for b in [cardsButton, previewButton] {
+            b.setButtonType(.pushOnPushOff)
+            b.isBordered = true
+            b.bezelStyle = .accessoryBarAction
+            b.showsBorderOnlyWhileMouseInside = true
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 6
+        }
+        cardsButton.alternateImage = NSImage(systemSymbolName: "photo.fill.on.rectangle.fill", accessibilityDescription: nil)
+        previewButton.alternateImage = NSImage(systemSymbolName: "sidebar.right.fill", accessibilityDescription: nil)
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        search.setContentHuggingPriority(.init(1), for: .horizontal)
+        let field = InsetSurface()
+        field.fill = .labelColor.withAlphaComponent(0.055)
+        let input = NSStackView(views: [glass, search, renameSave, filterBtn])
+        input.spacing = 6
+        field.embed(input, x: 9, y: 3)
+        field.setContentHuggingPriority(.init(1), for: .horizontal)
+        search.setAccessibilityLabel("Search clipboard history")
+        let header = NSStackView(views: [field, cardsButton, previewButton, selectButton, dismissButton])
+        header.spacing = 6
+        header.setCustomSpacing(12, after: field)
+        header.setCustomSpacing(10, after: previewButton)
+        queueBadge.alignment = .center
+        queueBadge.heightAnchor.constraint(equalToConstant: 24).isActive = true
         header.edgeInsets = NSEdgeInsets(top: 0, left: 18, bottom: 0, right: 18)
 
         // List
@@ -1022,14 +1410,16 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         table.addTableColumn(col)
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.headerView = nil
-        table.rowHeight = 32
+        table.rowHeight = 36
         table.style = .inset
+        table.intercellSpacing = .zero
         table.backgroundColor = .clear
         table.allowsMultipleSelection = true
         table.refusesFirstResponder = true   // typing always goes to the search box
         table.dataSource = self
         table.delegate = self
         table.target = self
+        table.action = #selector(clicked)
         table.doubleAction = #selector(doubleClicked)
         let rowMenu = NSMenu()
         rowMenu.delegate = self
@@ -1048,7 +1438,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         previewText.isEditable = false
         previewText.isSelectable = true
         previewText.drawsBackground = false
-        previewText.textContainerInset = NSSize(width: 4, height: 10)
+        previewText.textContainerInset = NSSize(width: 12, height: 12)
         previewScroll.hasVerticalScroller = true
         previewScroll.drawsBackground = false
         previewScroll.autohidesScrollers = true
@@ -1058,8 +1448,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             previewImage.setContentHuggingPriority(.init(1), for: o)
         }
         previewImage.isHidden = true
-        meta.font = .systemFont(ofSize: 11)
-        meta.textColor = .secondaryLabelColor
+        meta.font = .systemFont(ofSize: 12)
+        meta.textColor = .labelColor.withAlphaComponent(0.72)
         meta.lineBreakMode = .byTruncatingTail
         meta.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         emptyLabel.font = .systemFont(ofSize: 14)
@@ -1079,17 +1469,25 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         moreBtn.refusesFirstResponder = true
         previewScroll.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(previewClicked)))
 
-        let previewBox = NSView()
-        for v in [moreBtn, previewScroll, previewImage, meta, emptyLabel] {
+        previewBox.fill = .textBackgroundColor.withAlphaComponent(0.36)
+        previewBox.radius = 0
+        previewBox.isHidden = true
+        previewTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        previewTitle.lineBreakMode = .byTruncatingTail
+        previewTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [moreBtn, previewScroll, previewImage, meta, previewTitle] {
             v.translatesAutoresizingMaskIntoConstraints = false
             previewBox.addSubview(v)
         }
         NSLayoutConstraint.activate([
             moreBtn.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 10),
             moreBtn.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -12),
-            previewScroll.topAnchor.constraint(equalTo: previewBox.topAnchor, constant: 8),
+            previewTitle.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 18),
+            previewTitle.trailingAnchor.constraint(equalTo: moreBtn.leadingAnchor, constant: -6),
+            previewTitle.centerYAnchor.constraint(equalTo: moreBtn.centerYAnchor),
+            previewScroll.topAnchor.constraint(equalTo: moreBtn.bottomAnchor, constant: 2),
             previewScroll.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 8),
-            previewScroll.trailingAnchor.constraint(equalTo: moreBtn.leadingAnchor, constant: -4),
+            previewScroll.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -8),
             previewScroll.bottomAnchor.constraint(equalTo: meta.topAnchor, constant: -8),
             previewImage.topAnchor.constraint(equalTo: moreBtn.bottomAnchor, constant: 6),
             previewImage.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 14),
@@ -1098,13 +1496,17 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             meta.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 14),
             meta.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -14),
             meta.bottomAnchor.constraint(equalTo: previewBox.bottomAnchor, constant: -10),
-            emptyLabel.centerXAnchor.constraint(equalTo: previewBox.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+
         ])
 
-        // List on the left (fixed width), preview takes the rest.
+        // Expand the list across the panel until the user asks for a preview.
         let split = NSView()
-        let divider = vline()
+        divider.boxType = .separator
+        divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        divider.isHidden = true
+        fullWidth = listScroll.trailingAnchor.constraint(equalTo: split.trailingAnchor)
+        previewEdge = previewBox.trailingAnchor.constraint(equalTo: split.trailingAnchor)
+        listWidth = listScroll.widthAnchor.constraint(equalToConstant: 390)
         undoBtn.title = "Undo Delete"
         undoBtn.bezelStyle = .inline
         undoBtn.controlSize = .regular
@@ -1113,7 +1515,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         undoBtn.toolTip = "⌘Z"
         undoBtn.refusesFirstResponder = true
         undoBtn.isHidden = true
-        for v in [listScroll, divider, previewBox, undoBtn] {
+        for v in [listScroll, divider, previewBox, undoBtn, emptyLabel] {
             v.translatesAutoresizingMaskIntoConstraints = false
             split.addSubview(v)
         }
@@ -1121,14 +1523,16 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             listScroll.leadingAnchor.constraint(equalTo: split.leadingAnchor),
             listScroll.topAnchor.constraint(equalTo: split.topAnchor, constant: 4),
             listScroll.bottomAnchor.constraint(equalTo: split.bottomAnchor, constant: -4),
-            listScroll.widthAnchor.constraint(equalToConstant: 340),
+            fullWidth,
+            emptyLabel.centerXAnchor.constraint(equalTo: listScroll.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: listScroll.centerYAnchor),
             undoBtn.centerXAnchor.constraint(equalTo: listScroll.centerXAnchor),
             undoBtn.bottomAnchor.constraint(equalTo: listScroll.bottomAnchor, constant: -12),
             divider.leadingAnchor.constraint(equalTo: listScroll.trailingAnchor),
             divider.topAnchor.constraint(equalTo: split.topAnchor),
             divider.bottomAnchor.constraint(equalTo: split.bottomAnchor),
             previewBox.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
-            previewBox.trailingAnchor.constraint(equalTo: split.trailingAnchor),
+
             previewBox.topAnchor.constraint(equalTo: split.topAnchor),
             previewBox.bottomAnchor.constraint(equalTo: split.bottomAnchor),
         ])
@@ -1149,22 +1553,38 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             b.target = self
             b.action = action
         }
-        configure(floatButton, "Add to Shelf  ⌘D", "plus.rectangle.on.rectangle", #selector(floatSelection))
-        let recent = NSButton()
-        configure(recent, "Float Recent  ⇧⌘D", "macwindow.on.rectangle", #selector(floatRecent))
-        recent.toolTip = "Keep the last four items above other windows. Click any item to reuse it."
-        configure(seriesButton, "Queue…", "list.number", #selector(recentMenu))
-        configure(pasteButton, "Paste  ↩", "return", #selector(useSelection))
-        pasteButton.imagePosition = .noImage
-        pasteButton.bezelStyle = .rounded
-        pasteButton.bezelColor = .controlAccentColor
+        configure(selectButton, "Paste Options", "chevron.down", #selector(pasteOptions))
+        selectButton.imagePosition = .imageTrailing
+        selectButton.symbolConfiguration = .init(pointSize: 10, weight: .medium)
+        selectButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        configure(seriesButton, "Paste first", "return", #selector(seriesAction))
+        configure(floatButton, "Show items", "rectangle.on.rectangle", #selector(floatSelection))
+        configure(cancelButton, "Cancel", "xmark", #selector(endSelection))
+        for b in [seriesButton, floatButton, cancelButton] {
+            b.imagePosition = .noImage
+            b.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        seriesButton.bezelColor = .controlAccentColor
+        floatButton.bezelColor = .controlAccentColor
+        modeTitle.font = .systemFont(ofSize: 13, weight: .semibold)
+        hint.font = .systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        hint.lineBreakMode = .byTruncatingTail
+        let explanation = NSStackView(views: [modeTitle, hint])
+        explanation.orientation = .vertical
+        explanation.alignment = .leading
+        explanation.spacing = 2
+        explanation.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        modeBar.orientation = .horizontal
+        modeBar.distribution = .fill
+        modeBar.spacing = 8
+        modeBar.edgeInsets = NSEdgeInsets(top: 0, left: 18, bottom: 0, right: 14)
         let spring = NSView()
         spring.setContentHuggingPriority(.init(1), for: .horizontal)
-        let footer = NSStackView(views: [recent, floatButton, spring, seriesButton, pasteButton])
-        footer.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 14)
-        footer.spacing = 12
-        footer.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let root = NSStackView(views: [header, line1, split, hline(), footer])
+        for v in [explanation, spring, cancelButton, seriesButton, floatButton] { modeBar.addArrangedSubview(v) }
+        modeBar.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        modeBar.isHidden = true
+        let root = NSStackView(views: [header, queueBadge, line1, modeBar, split])
         root.orientation = .vertical
         root.spacing = 0
         root.alignment = .width
@@ -1176,7 +1596,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             root.bottomAnchor.constraint(equalTo: fx.bottomAnchor),
             root.leadingAnchor.constraint(equalTo: fx.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: fx.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 56),
+            header.heightAnchor.constraint(equalToConstant: 62),
             split.widthAnchor.constraint(equalTo: root.widthAnchor),
             header.widthAnchor.constraint(equalTo: root.widthAnchor),
         ])
@@ -1185,30 +1605,38 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private func hline() -> NSView {
         let b = NSBox(); b.boxType = .separator; return b
     }
-    private func vline() -> NSView {
-        let b = NSBox(); b.boxType = .separator
-        b.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        return b
-    }
+
 }
 
 /// Keeps the accent-coloured selection even though the table never becomes first responder.
 final class AlwaysActiveRowView: NSTableRowView {
+    var outlineOnly = false { didSet { needsDisplay = true } }
+    static let headingHeight: CGFloat = 26
+    var heading: String?
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { outlineOnly ? .normal : super.interiorBackgroundStyle }
     override var isEmphasized: Bool { get { true } set {} }
-    /// A hairline under the last pinned row, separating pins from recent copies.
-    var hairlineBelow = false {
-        didSet {
-            guard hairlineBelow, line.superview == nil else { return }
-            line.boxType = .separator
-            line.autoresizingMask = [.width, .minYMargin]
-            addSubview(line)
-            needsLayout = true
-        }
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard let heading else { return }
+        let y = isFlipped ? 7 : bounds.height - 22
+        (heading as NSString).draw(at: NSPoint(x: 21, y: y), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor.withAlphaComponent(0.72)
+        ])
     }
-    private let line = NSBox()
-    override func layout() {
-        super.layout()
-        line.frame = NSRect(x: 16, y: bounds.maxY - 1, width: bounds.width - 32, height: 1)
+    override func drawSelection(in dirtyRect: NSRect) {
+        var area = bounds.insetBy(dx: 9, dy: 1)
+        if heading != nil {
+            area.size.height -= Self.headingHeight
+            if isFlipped { area.origin.y += Self.headingHeight }
+        }
+        let path = NSBezierPath(roundedRect: area, xRadius: 8, yRadius: 8)
+        if outlineOnly {
+            NSColor.controlAccentColor.setStroke()
+            path.stroke()
+        } else {
+            NSColor.selectedContentBackgroundColor.setFill()
+            path.fill()
+        }
     }
 }
 
@@ -1216,7 +1644,30 @@ final class ClipCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("ClipCell")
     let icon = NSImageView()
     let title = NSTextField(labelWithString: "")
+    let age = NSTextField(labelWithString: "")
+    private(set) var offset: NSLayoutConstraint!
+    var tint: NSColor? { didSet { icon.contentTintColor = backgroundStyle == .emphasized && tint != nil ? .white : tint } }
     let shortcut = NSTextField(labelWithString: "")
+    private let choice = NSTextField(labelWithString: "")
+    private let useButton = NSButton()
+    var onUse: (() -> Void)?
+    var actionTitle = "" { didSet { updateAction() } }
+
+    private func updateAction() {
+        age.isHidden = backgroundStyle == .emphasized || age.stringValue.isEmpty
+        useButton.title = actionTitle
+        useButton.isHidden = actionTitle.isEmpty || backgroundStyle != .emphasized
+    }
+
+    @objc private func useClicked() { onUse?() }
+
+    func configureChoice(picking: Bool, rank: Int?, numbered: Bool) {
+        choice.isHidden = !picking
+        choice.stringValue = rank.map { numbered ? String($0 + 1) : "✓" } ?? ""
+        choice.layer?.backgroundColor = rank == nil ? nil : NSColor.controlAccentColor.cgColor
+        choice.layer?.borderWidth = rank == nil || backgroundStyle == .emphasized ? 1 : 0
+        choice.layer?.borderColor = (backgroundStyle == .emphasized ? NSColor.white : NSColor.secondaryLabelColor).cgColor
+    }
     let pin = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")!)
     /// "+3" on the last visible pin when more pins are folded away.
     let moreBtn = NSButton()
@@ -1239,7 +1690,7 @@ final class ClipCell: NSTableCellView {
         shortcut.textColor = .tertiaryLabelColor
         shortcut.setContentCompressionResistancePriority(.required, for: .horizontal)
         pin.symbolConfiguration = .init(pointSize: 10, weight: .regular)
-        pin.contentTintColor = .tertiaryLabelColor
+        pin.contentTintColor = .labelColor.withAlphaComponent(0.65)
         deleteBtn.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Delete")
         deleteBtn.symbolConfiguration = .init(pointSize: 12, weight: .regular)
         deleteBtn.isBordered = false
@@ -1255,26 +1706,66 @@ final class ClipCell: NSTableCellView {
         moreBtn.action = #selector(moreClicked)
         moreBtn.isHidden = true
         moreBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let stack = NSStackView(views: [icon, title, pin, moreBtn, shortcut, deleteBtn])
-        stack.spacing = 8
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .labelColor.withAlphaComponent(0.72)
+        detail.lineBreakMode = .byTruncatingTail
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 4
+        labels.setContentHuggingPriority(.init(1), for: .horizontal)
+        labels.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        choice.wantsLayer = true
+        choice.layer?.cornerRadius = 10
+        choice.alignment = .center
+        choice.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        choice.textColor = .white
+        choice.widthAnchor.constraint(greaterThanOrEqualToConstant: 16).isActive = true
+        choice.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        useButton.target = self
+        useButton.action = #selector(useClicked)
+        useButton.isBordered = false
+        useButton.refusesFirstResponder = true
+        useButton.font = .systemFont(ofSize: 12, weight: .medium)
+        useButton.contentTintColor = .white
+        useButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        age.font = .systemFont(ofSize: 11.5)
+        age.textColor = .labelColor.withAlphaComponent(0.72)
+        age.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let stack = NSStackView(views: [choice, icon, labels, spacer, age, pin, moreBtn, shortcut, useButton, deleteBtn])
+        offset = stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        stack.spacing = 9
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 20),
-            icon.heightAnchor.constraint(equalToConstant: 20),
+            iconSize,
+            icon.heightAnchor.constraint(equalTo: icon.widthAnchor),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            offset,
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private let detail = NSTextField(labelWithString: "")
+    private lazy var iconSize = icon.widthAnchor.constraint(equalToConstant: 20)
+    func setCard(_ enabled: Bool, detail value: String) {
+        iconSize.constant = enabled ? 62 : 20
+        detail.isHidden = !enabled
+        detail.stringValue = value
+        title.maximumNumberOfLines = enabled ? 2 : 1
+        title.lineBreakMode = .byTruncatingTail
+    }
+
     @objc private func deleteClicked() { onDelete?() }
     @objc private func moreClicked() { onMore?() }
 
     private func styleMore(selected: Bool = false) {
-        moreBtn.attributedTitle = NSAttributedString(string: "+\(moreCount)", attributes: [
+        moreBtn.attributedTitle = NSAttributedString(string: moreCount == 0 ? "Show Less" : "+\(moreCount) more", attributes: [
             .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
             .foregroundColor: selected ? NSColor.alternateSelectedControlTextColor : NSColor.secondaryLabelColor,
         ])
@@ -1298,9 +1789,14 @@ final class ClipCell: NSTableCellView {
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet {
             let selected = backgroundStyle == .emphasized
+            updateAction()
+            icon.contentTintColor = selected && tint != nil ? .white : tint
+            choice.layer?.borderWidth = selected || choice.stringValue.isEmpty ? 1 : 0
+            choice.layer?.borderColor = (selected ? NSColor.white : NSColor.secondaryLabelColor).cgColor
             title.textColor = selected ? .alternateSelectedControlTextColor : .labelColor
-            shortcut.textColor = selected ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75) : .tertiaryLabelColor
-            pin.contentTintColor = selected ? .alternateSelectedControlTextColor : .tertiaryLabelColor
+            detail.textColor = selected ? .alternateSelectedControlTextColor : .labelColor.withAlphaComponent(0.72)
+            shortcut.textColor = selected ? .alternateSelectedControlTextColor : .labelColor
+            pin.contentTintColor = selected ? .alternateSelectedControlTextColor : .labelColor.withAlphaComponent(0.65)
             deleteBtn.contentTintColor = selected ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.8) : .tertiaryLabelColor
             styleMore(selected: selected)
         }

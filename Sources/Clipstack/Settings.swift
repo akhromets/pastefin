@@ -39,6 +39,12 @@ final class Settings {
     static let shared = Settings()
     private let d = UserDefaults.standard
 
+    /// Only the login is persisted. GitHub CLI manages the credentials.
+    var updateLogin: String? {
+        get { d.string(forKey: "updateGitHubLogin") }
+        set { d.set(newValue, forKey: "updateGitHubLogin") }
+    }
+
     static let defaultIgnored = [
         "com.apple.keychainaccess",
         "com.apple.Passwords",

@@ -13,12 +13,21 @@ mkdir -p .signing
 chmod 700 .signing
 UPDATE_KEY=$(umask 077; swift tools/sign-update.swift)
 
-swift build -c release
-.build/release/Pastefin --selftest
+flags=(-c release)
+if [[ "${1:-}" == "--release" ]]; then
+  flags+=(--arch arm64 --arch x86_64)
+fi
+swift build "${flags[@]}"
+binary="$(swift build "${flags[@]}" --show-bin-path)/Pastefin"
+if [[ "${1:-}" == "--release" ]]; then
+  lipo "$binary" -verify_arch arm64
+  lipo "$binary" -verify_arch x86_64
+fi
+"$binary" --selftest
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Pastefin "$APP/Contents/MacOS/Pastefin"
+cp "$binary" "$APP/Contents/MacOS/Pastefin"
 
 if [[ ! -f build/AppIcon.icns || tools/make-icon.swift -nt build/AppIcon.icns ]]; then
   rm -rf build/AppIcon.iconset
@@ -105,6 +114,9 @@ sign_stable() {
 
 if sign_stable; then
   echo "Signed with the stable local certificate"
+elif [[ "${1:-}" == "--release" ]]; then
+  echo "Stable signing failed. Refusing to publish an ad-hoc build."
+  exit 1
 else
   echo "Stable signing failed, using ad-hoc (Accessibility may need re-enabling after updates)"
   codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"

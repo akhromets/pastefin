@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/shelf.png" width="306" alt="Pastefin shelf with an appointment, an email address, a name and a link">
+  <img src="docs/shelf.png" width="324" alt="Pastefin shelf with an appointment, an email address, a name and a link">
 </p>
 
 ## Copy once, use it again
@@ -24,7 +24,9 @@ Select a line in history with <kbd>⇧⌘V</kbd> and <kbd>↩</kbd>. Paste it ag
 
 ## Keep several copies in reach
 
-Copy a name, an email address and a link. Choose **Float Recent Copies** from the menu bar. The shelf stays above your windows while you switch apps.
+Choose **Paste Options → Keep History Open** to paste from the list repeatedly. To work with a smaller set, choose **Paste Options → Open a Small Window…**, check the rows you need and click **Open Small Window**.
+
+Copy a name, an email address and a link. Choose **Keep Last Four on Screen** from the menu bar. The shelf stays above your windows while you switch apps.
 
 - **Drag** a card into a field or document that accepts drops. The shelf stays put.
 - **Click** to paste into the active app with auto-paste enabled. Otherwise, click to copy, then press <kbd>⌘V</kbd>.
@@ -32,12 +34,15 @@ Copy a name, an email address and a link. Choose **Float Recent Copies** from th
 - **Pick your own set** in history with <kbd>⌘D</kbd>. Use <kbd>⇧⌘D</kbd> for the four latest distinct items. The shelf holds up to nine.
 
 <p align="center">
-  <img src="screenshot.png" width="760" alt="History with named pins, recent copies, a preview and shelf controls">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/history-light.png">
+    <img src="screenshot.png" width="540" alt="Pinned and recent items in clipboard history with Copy on the selected row">
+  </picture>
 </p>
 
 ## Fill a form in order
 
-In history, choose **Queue… → Last 3 copies**. Review the list and choose **Paste in Order**. Pastefin inserts the first item, then each <kbd>⌘V</kbd> inserts the next. This requires Accessibility. Use the menu bar to skip, go back or cancel.
+Choose **Paste Options → Paste in Order…**, click items in the desired order, then click **Paste first** or **Start sequence**. For a sequence with repeats, choose **⌘T → Recent Copies in Order… → Last 3 copies**. Review the list and choose **Paste in Order**. With auto-paste enabled, Pastefin inserts the first item immediately. Otherwise press <kbd>⌘V</kbd> for the first item too. Each subsequent <kbd>⌘V</kbd> inserts the next. This requires Accessibility. Use the menu bar to skip, go back or cancel.
 
 The last nine captured events live in memory for this session. A → B → A stays A → B → A, even if B is pinned. Two quick copies of the same item count as one when double-copy pinning is on. Pauses and excluded copies break the sequence. Very fast programmatic copies can be missed, so check the preview.
 
@@ -47,7 +52,7 @@ The last nine captured events live in memory for this session. A → B → A sta
 
 **Upgrading from Clipstack** — quit the old app and move its bundle out of Applications before installing Pastefin. Keep the original data folder and the **Clipstack History** key. macOS may request access to that key again. Use the DMG or build from source for the first renamed version. Older updaters look for Clipstack archives.
 
-**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Private builds are locally signed for the build Mac’s architecture and have no Apple notarization. macOS may block a downloaded copy.
+**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. Private builds are locally signed without Apple notarization. macOS may block a downloaded copy.
 
 **From source** — install the Xcode Command Line Tools with Swift 5.9 or later. From a checkout of this private repository, run
 
@@ -81,7 +86,7 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 
 - Pastefin encrypts the index and every saved clipboard format in `~/Library/Application Support/Clipstack` using AES-256-GCM. This covers pin names, images and OCR results. The **Clipstack History** key lives in macOS Keychain.
 - Encryption protects stored content. Text can still appear in the system clipboard, an editor or the destination app. Use **Pause Recording** before copying anything you want to keep out of history.
-- Pastefin skips concealed and transient clipboard types. **Settings → Ignore apps** uses the foreground app at capture time, so a fast app switch can affect attribution.
+- Pastefin skips concealed and transient clipboard types. **Settings → Privacy → Ignored Apps** uses the foreground app at capture time, so a fast app switch can affect attribution.
 - The defaults keep up to 300 unpinned entries and expire them after seven days without use. Optionally set a storage limit for unpinned clipboard data in **Settings → History**. Pins survive **Clear History**. Delete them individually.
 - Clipboard contents stay on your Mac. Update checks contact GitHub through your local GitHub CLI. Daily checks are off by default.
 
@@ -89,7 +94,9 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 
 Choose **Check for Updates…** in the menu bar, or enable **Check Daily for Updates**. A newer stable GitHub release appears as **Update to v…**. Choose **Install and Restart** to download and verify it.
 
-Private releases require Homebrew’s `gh`, signed in with access to this repository. The release must be built for your Mac and signed with the release key trusted by your installation. A new checkout generates its own key. Keep `.signing/` private and backed up.
+**Using several GitHub accounts?** Open **Settings → Updates**, select a login with access to `akhromets/pastefin` and choose **Test Access**. This applies to checks and downloads. Your terminal keeps its active account. If the account is missing, run `gh auth login --hostname github.com` in Terminal, then click **Reload Accounts**. Signing in through GitHub CLI can change its active login. Use `gh auth switch` to switch the terminal back if needed.
+
+Private releases require an up-to-date Homebrew installation of `gh`, signed in with access to this repository. The release must be built for your Mac and signed with the release key trusted by your installation. A new checkout generates its own key. Keep `.signing/` private and backed up.
 
 [How to prepare a signed release →](docs/RELEASING.md)
 

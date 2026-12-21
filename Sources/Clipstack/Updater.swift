@@ -23,11 +23,11 @@ enum Release {
         init(_ message: String) { errorDescription = message }
     }
 
-    private static func run(_ path: String, _ args: [String], failure: String) throws -> Data {
+    private static func run(_ path: String, _ args: [String], environment: [String: String] = ProcessInfo.processInfo.environment, failure: String) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
-        process.environment = ProcessInfo.processInfo.environment.merging(
+        process.environment = environment.merging(
             ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"]) { _, new in new }
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -40,24 +40,60 @@ enum Release {
         return data
     }
 
-    private static func gh(_ args: [String]) throws -> Data {
+    private static func cliPath() throws -> String {
         guard let path = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: FileManager.default.isExecutableFile) else {
             throw Failure("Install GitHub CLI with Homebrew and run gh auth login.")
         }
-        return try run(path, ["release"] + args + ["--repo", "github.com/" + repository],
-                       failure: "Check your connection, gh auth status and access to the private release and its assets.")
+        return path
+    }
+
+    private static var storedAccountsEnvironment: [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        // Inherited credentials can override the explicitly selected GitHub login.
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "GH_DEBUG", "DEBUG"] { env.removeValue(forKey: name) }
+        return env
+    }
+
+    static func accounts() throws -> [String] {
+        let data = try run(cliPath(), ["auth", "status", "--hostname", "github.com", "--json", "hosts",
+                                      "--jq", #".hosts["github.com"][] | .login"#],
+                           environment: storedAccountsEnvironment,
+                           failure: "Update GitHub CLI and sign in with gh auth login.")
+        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    // Scope the selected login to a single gh process. Never switch the user's active account.
+    private static func gh(_ args: [String], login: String?) throws -> Data {
+        let path = try cliPath()
+        var env = ProcessInfo.processInfo.environment
+        if let login {
+            env = storedAccountsEnvironment
+            let message = "Sign in as @\(login) using gh auth login, or choose another account in Settings → Updates."
+            let data = try run(path, ["auth", "token", "--hostname", "github.com", "--user", login],
+                               environment: env, failure: message)
+            let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { throw Failure(message) }
+            env["GH_TOKEN"] = token
+        }
+        let account = login.map { "@"+$0 } ?? "the active GitHub CLI account"
+        return try run(path, ["release"] + args + ["--repo", "github.com/" + repository], environment: env,
+                       failure: "Couldn’t access \(repository) using \(account). Check your connection and Settings → Updates.")
+    }
+
+    static func checkAccess(login: String?) throws {
+        _ = try gh(["list", "--limit", "1", "--json", "tagName"], login: login)
     }
 
     static func latest() throws -> String? {
         struct Entry: Decodable { let tagName: String }
-        let data = try gh(["list", "--exclude-drafts", "--exclude-pre-releases", "--limit", "100", "--json", "tagName"])
+        let data = try gh(["list", "--exclude-drafts", "--exclude-pre-releases", "--limit", "100", "--json", "tagName"], login: Settings.shared.updateLogin)
         return try JSONDecoder().decode([Entry].self, from: data).map(\.tagName)
             .filter { newer($0, than: current) }.max { newer($1, than: String($0.dropFirst())) }
     }
 
     static func download(_ version: String, into folder: URL) throws -> URL {
         let name = "Pastefin-\(version).zip"
-        _ = try gh(["download", "v" + version, "--dir", folder.path, "--pattern", name, "--pattern", name + ".sig"])
+        _ = try gh(["download", "v" + version, "--dir", folder.path, "--pattern", name, "--pattern", name + ".sig"], login: Settings.shared.updateLogin)
         return try verify(folder.appendingPathComponent(name), version: version, into: folder)
     }
 
@@ -107,6 +143,7 @@ final class Updater: NSObject {
         let title = busy ?? available.map { "Update to \($0)…" } ?? "Check for Updates…"
         let check = menu.addItem(withTitle: title, action: busy == nil ? #selector(clicked) : nil, keyEquivalent: "")
         check.target = self
+        check.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
         let daily = menu.addItem(withTitle: "Check Daily for Updates", action: #selector(toggleDaily), keyEquivalent: "")
         daily.target = self
         daily.state = automatic ? .on : .off
@@ -134,7 +171,7 @@ final class Updater: NSObject {
                     self.available = tag
                     guard manual else { return }
                     if let tag { self.offer(tag) }
-                    else { self.alert("No newer release", "You’re running Pastefin \(Release.current).") }
+                    else { self.alert("Pastefin is up to date", "You’re running Pastefin \(Release.current).") }
                 case .failure(let error):
                     if manual { self.alert("Couldn’t check for updates", error.localizedDescription) }
                 }

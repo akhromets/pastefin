@@ -43,6 +43,8 @@ private final class ShelfRow: NSButton, NSDraggingSource {
     var over = false { didSet { needsDisplay = true } }
     var thumbnail: NSImage?
     var symbol = "doc.text"
+    var accent = NSColor.systemTeal
+    var actionText = ""
     var detail = ""
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -54,7 +56,7 @@ private final class ShelfRow: NSButton, NSDraggingSource {
     override func mouseEntered(with event: NSEvent) { over = true }
     override func mouseExited(with event: NSEvent) { over = false }
     override func draw(_ dirtyRect: NSRect) {
-        let accent = NSColor.systemTeal
+
         (isHighlighted ? accent.withAlphaComponent(0.28) : over ? accent.withAlphaComponent(0.15) :
             NSColor.labelColor.withAlphaComponent(0.05)).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
@@ -67,9 +69,9 @@ private final class ShelfRow: NSButton, NSDraggingSource {
             thumbnail.draw(in: NSRect(x: tile.midX-w/2, y: tile.midY-h/2, width: w, height: h),
                            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         } else if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            let tinted = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { r in
+            let tinted = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { [accent] r in
                 icon.draw(in: r)
-                NSColor.labelColor.withAlphaComponent(0.85).setFill()
+                accent.setFill()
                 r.fill(using: .sourceIn)
                 return true
             }
@@ -83,7 +85,7 @@ private final class ShelfRow: NSButton, NSDraggingSource {
                                     withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
         }
         line(title, 7, .systemFont(ofSize: 13, weight: .medium), .labelColor)
-        line(detail, 25, .systemFont(ofSize: 11), .labelColor.withAlphaComponent(0.78))
+        line(over ? actionText : detail, 25, .systemFont(ofSize: 12, weight: over ? .medium : .regular), over ? .labelColor : .labelColor.withAlphaComponent(0.8))
     }
 }
 
@@ -162,30 +164,31 @@ final class Shelf: NSObject {
     }
 
     private func layout() {
-        let h = CGFloat(72 + clips.count * 54)
+        let h = CGFloat(82 + clips.count * 54)
         let top = window.frame.maxY
-        window.setFrame(NSRect(x: window.frame.minX, y: top-h, width: 306, height: h), display: false)
+        window.setFrame(NSRect(x: window.frame.minX, y: top-h, width: 324, height: h), display: false)
         surface.subviews = []
         func label(_ title: String, y: CGFloat, header: Bool) {
             let view = NSTextField(labelWithString: title)
-            view.font = .systemFont(ofSize: header ? 13 : 11, weight: header ? .semibold : .regular)
+            view.font = .systemFont(ofSize: header ? 14 : 12, weight: header ? .semibold : .regular)
             view.textColor = header ? .labelColor : .labelColor.withAlphaComponent(0.8)
-            view.frame = NSRect(x: 15, y: y, width: 268, height: 17)
+            view.frame = NSRect(x: 15, y: y, width: 275, height: 19)
             surface.addSubview(view)
         }
         func button(_ symbol: String, _ title: String, _ action: Selector, _ y: CGFloat, _ index: Int) {
             let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: title)!, target: self, action: action)
-            b.frame = NSRect(x: 273, y: y, width: 25, height: 25)
+            b.frame = NSRect(x: 288, y: y, width: 28, height: 28)
             b.tag = index
             b.toolTip = title
             b.isBordered = false
             b.contentTintColor = .labelColor.withAlphaComponent(0.72)
+            b.symbolConfiguration = .init(pointSize: 12, weight: .medium)
             surface.addSubview(b)
         }
-        label("Pastefin   ·   Shelf", y: h-29, header: true)
-        button("xmark.circle.fill", "Close shelf", #selector(dismiss), h-33, 0)
+        label("Selected Items  ·  \(clips.count)", y: h-33, header: true)
+        button("xmark.circle.fill", "Close shelf", #selector(dismiss), h-37, 0)
         for (i, clip) in clips.enumerated() {
-            let row = ShelfRow(frame: NSRect(x: 10, y: h-89-CGFloat(i*54), width: 261, height: 48))
+            let row = ShelfRow(frame: NSRect(x: 10, y: h-95-CGFloat(i*54), width: 276, height: 48))
             row.isBordered = false
             row.title = clip.listTitle
             row.dragWriter = { [weak store, weak clip] in
@@ -196,16 +199,17 @@ final class Shelf: NSObject {
             row.tag = i
             row.target = self
             row.action = #selector(choose(_:))
-            row.detail = [clip.isSecret ? "Hidden" : clip.kindLabel, clip.sourceName].compactMap { $0 }.joined(separator: "  ·  ")
-            if clip.isSecret { row.symbol = "lock.fill" }
-            else if clip.kind == .image { row.thumbnail = store.image(clip) }
-            else if clip.kind == .link { row.symbol = "link" }
-            else if clip.pinned { row.symbol = "pin.fill" }
+            row.detail = clip.isSecret ? "Hidden" : clip.sourceName ?? clip.kindLabel
+            row.actionText = paster.canAutoPaste ? "Click to paste" : "Click to copy"
+            row.symbol = clip.visual.symbol
+            row.accent = clip.visual.color
+            if clip.kind == .image && !clip.isSecret { row.thumbnail = store.image(clip) }
+            row.setAccessibilityHelp(row.actionText)
             row.setAccessibilityLabel(clip.listTitle)
             surface.addSubview(row)
-            button("minus.circle", "Remove from shelf", #selector(remove(_:)), row.frame.midY-12, i)
+            button("minus", "Remove from window", #selector(remove(_:)), row.frame.midY-14, i)
         }
-        label(paster.canAutoPaste ? "Click to paste  ·  Drag to insert" : "Drag to insert  ·  Or click, then ⌘V", y: 8, header: false)
+        label(paster.canAutoPaste ? "Click to paste or drag into another app" : "Click to copy, then paste with ⌘V", y: 9, header: false)
         window.invalidateShadow()
     }
 

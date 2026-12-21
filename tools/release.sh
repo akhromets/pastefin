@@ -15,10 +15,12 @@ elif (( $# )); then
 fi
 ./build.sh --release
 assets=("build/Pastefin-$version.dmg" "build/Pastefin-$version.zip" "build/Pastefin-$version.zip.sig")
+(cd build && shasum -a 256 "Pastefin-$version.dmg" "Pastefin-$version.zip" "Pastefin-$version.zip.sig" > SHA256SUMS.txt)
+assets+=(build/SHA256SUMS.txt)
 if [[ "${1:-}" == --publish ]]; then
   gh release create "v$version" "${assets[@]}" --repo akhromets/pastefin --target "$commit" \
     --title "Pastefin $version" --generate-notes \
-    --notes "Install with Pastefin-$version.dmg ($(uname -m), macOS 14+, locally signed). The ZIP and its signature are for in-app updates."
+    --notes "Install with Pastefin-$version.dmg (Universal 2 for Apple silicon and Intel, macOS 14+, locally signed without Apple notarization). The ZIP and its signature are for in-app updates."
 else
   ls -lh "${assets[@]}"
 fi
