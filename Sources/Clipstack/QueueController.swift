@@ -36,7 +36,7 @@ final class QueueController {
     func toggle() {
         if isActive {
             stop()
-            HUD.show("Queue cancelled")
+            HUD.show("Paste in Order stopped")
         } else {
             begin(with: [])
         }
@@ -46,12 +46,12 @@ final class QueueController {
     /// is pasted right away and the rest follow on each ⌘V.
     func begin(with preset: [ClipItem], pasteFirst: Bool = false) {
         guard Paster.isTrusted else {
-            HUD.show("The queue needs Accessibility access", detail: "Settings will open — turn on Pastefin", duration: 3)
+            HUD.show("Paste in Order needs Accessibility access", detail: "Settings will open — turn on Pastefin", duration: 3)
             Paster.requestAccessibility()
             return
         }
         guard installTap() else {
-            HUD.show("Couldn’t start the queue", detail: "Check Accessibility access for Pastefin", duration: 3)
+            HUD.show("Couldn’t start Paste in Order", detail: "Check Accessibility access for Pastefin", duration: 3)
             return
         }
         generation = UUID()
@@ -74,10 +74,10 @@ final class QueueController {
             }
             return
         } else if preset.isEmpty {
-            let cancel = Settings.shared.queueHotKey.map { "\($0.display) to cancel" } ?? "Cancel from the Pastefin menu"
-            HUD.show("Queue: copy things in order", detail: "Then each ⌘V pastes the next · " + cancel, duration: 2.6)
+            let cancel = Settings.shared.queueHotKey.map { "\($0.display) to stop" } ?? "Stop from the Pastefin menu"
+            HUD.show("Paste in Order: copy things now", detail: "Then each ⌘V pastes the next · " + cancel, duration: 2.6)
         } else {
-            HUD.show("\(preset.count) in queue", detail: "Each ⌘V pastes the next", duration: 2.2)
+            HUD.show("\(preset.count) items ready", detail: "Each ⌘V pastes the next", duration: 2.2)
         }
         onChange()
     }
@@ -85,7 +85,7 @@ final class QueueController {
     func skip() {
         guard isActive, remaining > 0 else { return }
         cursor += 1
-        if remaining == 0 { stop(); HUD.show("Queue finished"); return }
+        if remaining == 0 { stop(); HUD.show("Nothing left to paste"); return }
         touch()
         onChange()
         HUD.show("Skipped", detail: "Next ⌘V: " + items[cursor].listTitle)
@@ -121,7 +121,7 @@ final class QueueController {
             && now.timeIntervalSince(lastCapture) < DoubleCopyDetector.window { return }
         items.append(item)
         touch()
-        HUD.show("In queue: \(remaining)", detail: item.safeTitle, duration: 1.1)
+        HUD.show("Ready to paste: \(remaining)", detail: item.safeTitle, duration: 1.1)
         onChange()
     }
 
@@ -136,7 +136,7 @@ final class QueueController {
         if cursor >= items.count {
             let n = items.count
             stop()
-            HUD.show("Queue done ✓", detail: "\(n) pasted", duration: 1.4)
+            HUD.show("All pasted ✓", detail: "\(n) items", duration: 1.4)
         } else {
             HUD.show("Pasted \(cursor) of \(items.count)", detail: "Next: " + items[cursor].safeTitle, duration: 1.4)
             onChange()
@@ -148,7 +148,7 @@ final class QueueController {
         let w = DispatchWorkItem { [weak self] in
             guard let self, self.isActive else { return }
             self.stop()
-            HUD.show("Queue reset", detail: "No activity for 10 minutes", duration: 2)
+            HUD.show("Paste in Order stopped", detail: "No activity for 10 minutes", duration: 2)
         }
         idleWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleTimeout, execute: w)

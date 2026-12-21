@@ -10,7 +10,7 @@ Storage and deletion
 
 History and pins are encrypted on disk with AES-256-GCM. The key is stored in macOS Keychain. Preferences such as ignored apps are stored separately in user defaults. Encryption does not hide data from a running app, the system clipboard, Universal Clipboard, backups or destinations where you paste. When Pastefin pastes a secret, it marks it concealed and current-host-only, so other clipboard managers and Universal Clipboard skip it.
 
-The default limits are 300 unpinned items and seven days of inactivity. Pins remain until you delete them. Use Settings → History to clear unpinned items. Delete pins separately. Clearing history does not erase the system clipboard or old backups.
+The default limits are 300 unpinned items and seven days of inactivity. Pins remain until you delete them. Use Settings → History to clear unpinned items. Delete pins separately. A deleted item stays on disk, encrypted, for up to five minutes so you can undo, then its files are removed. Clearing history does not erase the system clipboard or old backups.
 
 Permissions and connections
 

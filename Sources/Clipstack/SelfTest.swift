@@ -536,6 +536,34 @@ enum SelfTest {
         check(OCR.pick(["uk-UA", "de-AT"], from: vision) == ["uk-UA", "de-DE", "en-US", "ru-RU"], "your languages come first")
         check(OCR.pick(["zh-Hant-TW", "xx"], from: vision) == ["zh-Hant", "en-US", "ru-RU"], "the right Chinese script; unknown languages are ignored")
 
+        print("Cards and VoiceOver")
+        func kind(_ s: String) -> String { ClipItem(kind: .text, fullText: s, hash: "", source: nil).typeLabel }
+        check(kind("mira@example.com") == "Email" && kind(" mira.chen+a@mail.example.co ") == "Email", "one address is an email")
+        check(["@mira", "git@github.com:akhromets/pastefin.git", "p@ssword", "a@b", "a@b.c", "mira@example.com, x@example.com", "a@@b.com", "hi mira@example.com"]
+                .allSatisfy { kind($0) != "Email" }, "handles, Git remotes and passwords are not")
+        let moment = Date()
+        check(ClipItem.age(moment, now: moment) == "now" && ClipItem.age(moment.addingTimeInterval(1), now: moment) == "now", "a fresh copy says now")
+        check(ClipItem.age(moment.addingTimeInterval(-60), now: moment) == "1 min. ago", "older copies say how old they are")
+        do {
+            let card = ClipItem(kind: .text, fullText: "Studio visit", hash: "", source: nil)
+            card.sourceName = "Notes"
+            card.pinned = true
+            card.date = moment.addingTimeInterval(-120)
+            check(card.spoken(rank: 2, of: 3, now: moment) == "Studio visit, Text, from Notes, 2 minutes ago, pinned, selected, number 2 of 3", "VoiceOver hears everything on the card")
+            card.secret = true
+            check(!card.spoken().contains("Studio") && card.spoken().contains("Hidden"), "but not a hidden text")
+        }
+        for (look, dark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+            NSAppearance(named: look)!.performAsCurrentDrawingAppearance {
+                let card = NSColor.controlBackgroundColor.usingColorSpace(.sRGB)!
+                let quiet = NSColor.quiet.usingColorSpace(.sRGB)!.contrast(on: card)
+                check(quiet >= 4.5, "small text is easy to read, \(dark ? "dark" : "light") (\(String(format: "%.1f", quiet)))")
+                let accents: [NSColor] = [.systemBlue, .systemPurple, .systemPink, .systemRed, .systemOrange, .systemYellow, .systemGreen, .systemGray]
+                check(accents.allSatisfy { NSColor.readable($0, dark: dark).contrast(on: dark ? NSColor(white: 0.18, alpha: 1) : NSColor(white: 0.92, alpha: 1)) >= 4.5 },
+                      "with any accent colour, \(dark ? "dark" : "light")")
+            }
+        }
+
         print("Updates")
         let feed = Data("""
         [{"tag_name":"v8.0.0","draft":true,"prerelease":false},

@@ -193,8 +193,8 @@ final class Shelf: NSObject {
             b.symbolConfiguration = .init(pointSize: 12, weight: .medium)
             surface.addSubview(b)
         }
-        label("Selected Items  ·  \(clips.count)", y: h-33, header: true)
-        button("xmark.circle.fill", "Close shelf", #selector(dismiss), h-37, 0)
+        label("Kept on Screen  ·  \(clips.count)", y: h-33, header: true)
+        button("xmark.circle.fill", "Close", #selector(dismiss), h-37, 0)
         for (i, clip) in clips.enumerated() {
             let row = ShelfRow(frame: NSRect(x: 10, y: h-95-CGFloat(i*54), width: 276, height: 48))
             row.isBordered = false
@@ -203,7 +203,7 @@ final class Shelf: NSObject {
                 guard let store, let clip, store.items.contains(where: { $0 === clip }) else { return [] }
                 return PanelController.dragItems(clip, store: store)
             }
-            row.toolTip = "Drag to insert · Drag the header to move the shelf"
+            row.toolTip = "Drag to insert · Drag the header to move this window"
             row.tag = i
             row.target = self
             row.action = #selector(choose(_:))
@@ -215,7 +215,7 @@ final class Shelf: NSObject {
             row.setAccessibilityHelp(row.actionText)
             row.setAccessibilityLabel(clip.listTitle)
             surface.addSubview(row)
-            button("minus", "Remove from window", #selector(remove(_:)), row.frame.midY-14, i)
+            button("minus", "Remove from this window", #selector(remove(_:)), row.frame.midY-14, i)
         }
         label(paster.canAutoPaste ? "Click to paste or drag into another app" : "Click to copy, then paste with ⌘V", y: 9, header: false)
         window.invalidateShadow()

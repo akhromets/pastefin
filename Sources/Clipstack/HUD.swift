@@ -14,6 +14,7 @@ enum HUD {
         t.stringValue = title
         d.stringValue = detail ?? ""
         d.isHidden = detail == nil
+        Speech.say([title, detail].compactMap { $0 }.joined(separator: ". "))
 
         p.contentView?.layoutSubtreeIfNeeded()
         let fit = box.fittingSize
@@ -59,7 +60,7 @@ enum HUD {
         title.alignment = .center
         let detail = NSTextField(labelWithString: "")
         detail.font = .systemFont(ofSize: 12)
-        detail.textColor = .secondaryLabelColor
+        detail.textColor = .quiet
         detail.alignment = .center
         let stack = NSStackView(views: [title, detail])
         stack.orientation = .vertical

@@ -1,7 +1,8 @@
 import AppKit
+import ServiceManagement
 import CryptoKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let updater = Updater()
     let store: HistoryStore = {
         #if DEBUG
@@ -51,14 +52,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.onBreak = { [weak self] in
             if self?.queue.isActive == true {
                 self?.queue.stop()
-                HUD.show("Queue cancelled", detail: "Recording paused or a copy was skipped")
+                HUD.show("Paste in Order stopped", detail: "Recording paused or a copy was skipped")
             }
         }
         monitor.onSkippedSecret = { [weak self] in
             let queued = self?.queue.isActive == true
             self?.pendingSave = false
             if queued { self?.queue.stop() }
-            HUD.show("Skipped a possible secret", detail: queued ? "Queue cancelled · ⌘V pastes the current copy" : "Still available with ⌘V")
+            HUD.show("Skipped a possible secret", detail: queued ? "Paste in Order stopped · ⌘V pastes the current copy" : "Still available with ⌘V")
         }
         monitor.onSkippedSave = { [weak self] in
             self?.pendingSave = false
@@ -111,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 !self.store.items.contains(where: { $0 === queued })
             }) {
                 self.queue.stop()
-                HUD.show("Queue cancelled", detail: "An upcoming item was removed")
+                HUD.show("Paste in Order stopped", detail: "An upcoming item was removed")
             }
             self.updateStatusIcon()
         }
@@ -132,6 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 print(m.items.map { $0.isSeparatorItem ? "───" : $0.title + ($0.keyEquivalent.isEmpty ? "" : "  [\($0.keyEquivalent)]") }.joined(separator: "\n"))
                 self.settings = SettingsWindowController(app: self)
 
+                let (alert, _) = self.welcome()
+                alert.layout()
+                alert.window.contentView?.superview?.writeSample(snap + "-welcome.png")
+                let risky = NSAlert.destructive("Remove 12 items now?", "Over the new limit.", button: "Remove")
+                risky.layout()
+                precondition(risky.buttons[0].keyEquivalent.isEmpty && risky.buttons[1].keyEquivalent == "\u{1b}", "Return never deletes")
+                let keys = NSApp.mainMenu!.items.flatMap { $0.submenu?.items ?? [] }
+                precondition(keys.contains { $0.keyEquivalent == "w" && $0.action == #selector(NSWindow.performClose(_:)) }, "⌘W closes a window")
+                precondition(!self.validateMenuItem(keys.first { $0.keyEquivalent == "q" }!), "⌘Q outside Settings doesn’t quit")
                 self.settings?.renderOffscreen()
                 self.settings?.samples(snap)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -308,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Settings.shared.recordOnlyWithShortcut && monitor.consentGranted && !monitor.isPaused {
             menu.addItem(item("Save Clipboard to History", #selector(saveClipboard)))
         }
-        menu.addItem(item(panel.shelf.visible ? "Close Shelf" : "Keep Last Four on Screen", #selector(toggleShelf)))
+        menu.addItem(item(panel.shelf.visible ? "Close Items on Screen" : "Keep Last Four on Screen", #selector(toggleShelf)))
         if queue.isActive {
             if queue.remaining > 0 {
                 menu.addItem(item("Skip Next", #selector(skipNext)))
@@ -316,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if queue.cursor > 0 {
                 menu.addItem(item("Use Previous Again", #selector(rewindQueue)))
             }
-            menu.addItem(item("Cancel Queue (\(queue.remaining) left)", #selector(toggleQueue)))
+            menu.addItem(item("Stop Pasting in Order (\(queue.remaining) left)", #selector(toggleQueue)))
         }
         if !Paster.isTrusted && Settings.shared.autoPaste {
             menu.addItem(item("Enable Auto-Paste…", #selector(enableAccess)))
@@ -426,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIcon()
     }
 
-    @objc private func resumeRecording() {
+    @objc func resumeRecording() {
         monitor.resume()
         HUD.show("Recording resumed")
         updateStatusIcon()
@@ -440,37 +450,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Asked from Settings; pinned items always stay.
     func clearHistory() {
         NSApp.activate()
-        let a = NSAlert()
-        a.messageText = "Clear unpinned history?"
         let pinned = store.items.filter(\.pinned).count
-        a.informativeText = "\(store.items.count - pinned) items will be deleted. Pinned items (\(pinned)) are kept. This can’t be undone."
-        a.addButton(withTitle: "Clear History")
-        a.addButton(withTitle: "Cancel")
-        a.buttons[0].hasDestructiveAction = true
+        let a = NSAlert.destructive("Clear unpinned history?",
+            "\(store.items.count - pinned) items will be deleted. Pinned items (\(pinned)) are kept. This can’t be undone.", button: "Clear History")
         if a.runModal() == .alertFirstButtonReturn { store.clear(keepPinned: true) }
     }
 
     // MARK: - Onboarding
 
-    @objc private func onboard() {
+    @objc func onboard() {
         guard !monitor.consentGranted else { return }
         NSApp.activate()
-        let a = NSAlert()
-        a.messageText = "Save clipboard history on this Mac?"
-        a.informativeText = "Pastefin watches new copies from other apps, including text, images and file references. Copies can contain passwords. History is encrypted locally and images are scanned for text on this Mac.\n\nOpen history with \(Settings.shared.historyHotKey.display). Use the menu bar to pause recording or Settings → Privacy to exclude apps."
-        a.addButton(withTitle: "Start Clipboard History")
-        a.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
-        monitor.setConsent(a.runModal() == .alertFirstButtonReturn)
+        let (alert, atLogin) = welcome()
+        let agreed = alert.runModal() == .alertFirstButtonReturn
+        monitor.setConsent(agreed)
         monitor.start()
         updateStatusIcon()
-        if monitor.consentGranted && !monitor.isPaused {
-            HUD.show("Recording clipboard history", detail: "Open with \(Settings.shared.historyHotKey.display)")
+        guard agreed, !monitor.isPaused else { return }
+        HUD.show("Recording clipboard history", detail: "Open with \(Settings.shared.historyHotKey.display)", duration: 3)
+        guard atLogin.state == .on, SMAppService.mainApp.status != .enabled else { return }
+        do { try SMAppService.mainApp.register() } catch {
+            HUD.show("Couldn’t turn on Open at Login", detail: "Move Pastefin to Applications, then try again in Settings", duration: 4)
         }
+    }
+
+    private func welcome() -> (NSAlert, NSButton) {
+        let a = NSAlert()
+        a.messageText = "Save clipboard history on this Mac?"
+        let days = Settings.shared.forgetAfterDays
+        let expiry = days == 0 ? "" : "Items you don’t use for \(days == 1 ? "a day" : "\(days) days") are removed. Pin what you want to keep.\n\n"
+        a.informativeText = "Pastefin saves what you copy in other apps: text, images and file references. That can include passwords. History is encrypted, and text in images is recognized on this Mac only.\n\n\(expiry)Open history with \(Settings.shared.historyHotKey.display). Pause it from the menu bar, exclude apps in Settings → Privacy."
+        a.addButton(withTitle: "Start Clipboard History")
+        a.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        // Without this, history silently stops growing after a restart.
+        let atLogin = NSButton(checkboxWithTitle: "Open Pastefin at login", target: nil, action: nil)
+        atLogin.state = .on
+        atLogin.sizeToFit()
+        a.accessoryView = atLogin
+        return (a, atLogin)
+    }
+
+    @objc private func settingsFromWindow() { openSettings() }
+    @objc private func quitFromWindow() { NSApp.terminate(nil) }
+
+    /// ⌘Q belongs to Settings. In history it would quit Pastefin when you mean the app behind it.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(quitFromWindow) || item.action == #selector(settingsFromWindow) else { return true }
+        return settings?.window?.isKeyWindow == true
     }
 
     /// Menu-bar apps have no visible menu, but text fields still need ⌘A/⌘C/⌘V/⌘X/⌘Z.
     private func installEditMenu() {
         let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let own = NSMenu(title: "Pastefin")
+        own.addItem(withTitle: "Settings…", action: #selector(settingsFromWindow), keyEquivalent: ",").target = self
+        own.addItem(withTitle: "Quit Pastefin", action: #selector(quitFromWindow), keyEquivalent: "q").target = self
+        appItem.submenu = own
+        let windowItem = NSMenuItem()
+        main.addItem(windowItem)
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = window
         let editItem = NSMenuItem()
         main.addItem(editItem)
         let edit = NSMenu(title: "Edit")

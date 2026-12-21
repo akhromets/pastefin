@@ -35,6 +35,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private let series = NSButton()
     private let undo = NSButton()
     private let empty = NSTextField(labelWithString: "")
+    /// The way out of an empty window: start, resume or allow recording.
+    private let remedy = NSButton()
     private let preview = NSTextView.scrollableTextView()
     private let image = NSImageView()
     private var chips: [NSButton] = []
@@ -49,20 +51,19 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     private var renaming: ClipItem?
     private var savedQuery = ""
     private var undoTimer: Timer?
+    static let undoLife: TimeInterval = 5 * 60
+    /// ⌘Z restores what you just deleted, unless you have typed something since.
+    private var typedSinceDelete = false
+    static let previewLimit = 500_000
     private var pinnedItems: [ClipItem] = []
     private var layingOut = false
     private var available = NSRect(x: 0, y: 0, width: 1440, height: 900)
     private var pitch: CGFloat { 238 }
     private var current: ClipItem? { rows.indices.contains(index) ? rows[index] : nil }
-    private var selectedItems: [ClipItem] { picks.isEmpty ? current.map { [$0] } ?? [] : picks }
+    /// What Return, ⌘C and ⌘⌫ work on: the item you are looking at, or the numbered cards.
+    private var selectedItems: [ClipItem] { previewing || picks.isEmpty ? current.map { [$0] } ?? [] : picks }
     private var verb: String { paster.canAutoPaste ? "Paste" : "Copy" }
     private var iconCache: [String: NSImage] = [:]
-    private let timeFmt: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.locale = Locale(identifier: "en_US")
-        f.unitsStyle = .short
-        return f
-    }()
 
     var isVisible: Bool { panel.isVisible }
     var isKey: Bool { panel.isKeyWindow }
@@ -96,12 +97,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         scroll.documentView = canvas
         scroll.contentView.postsBoundsChangedNotifications = true
         empty.alignment = .center
-        empty.textColor = .secondaryLabelColor
+        empty.textColor = .quiet
         let text = preview.documentView as! NSTextView
         text.isEditable = false
         text.font = .systemFont(ofSize: 17)
         text.textContainerInset = NSSize(width: 18, height: 16)
         text.drawsBackground = false
+        text.setAccessibilityLabel("Preview")
         preview.drawsBackground = false
         image.imageScaling = .scaleProportionallyDown
         for view in [search, scroll, empty, preview, image] as [NSView] { surface.addSubview(view) }
@@ -120,10 +122,11 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         more.toolTip = "Actions for selection (⌘T)"
         setup(batch, "", #selector(batchAction))
         setup(series, "Paste in Order", #selector(seriesAction))
-        series.toolTip = "Paste the selected clips one by one, in the order you picked them (⇧↩)"
+        series.toolTip = "Paste the selected items one by one, in the order you picked them (⇧↩)"
         setup(done, "Done", #selector(finish))
         setup(undo, "Undo Delete", #selector(undoDelete))
-        undo.isHidden = true
+        undo.toolTip = "Bring back what you just deleted (⌘Z)"
+        setup(remedy, "", #selector(remedyAction))
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.addObserver(self, selector: #selector(historyChanged), name: .historyChanged, object: nil)
@@ -141,6 +144,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         previewing = false
         revealedID = nil
         numbers = false
+        typedSinceDelete = false
         picks = []
         let screen = Self.screenOfFrontWindow() ?? NSScreen.screens.first {
             NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
@@ -151,14 +155,12 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             paster.target = PasteTarget.current
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(search)
+            announce(count: true)
         }
     }
 
     func close() {
         panel.orderOut(nil)
-        undoTimer?.invalidate()
-        undo.isHidden = true
-        store.purgeUndo()
         clearPreview()
         picks = []
         renaming = nil
@@ -166,7 +168,24 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        if isVisible { close() }
+        guard isVisible else { return }
+        keepTypedName()
+        close()
+    }
+
+    /// Clicking elsewhere keeps a name you typed, as in Finder. Esc drops it.
+    private func keepTypedName() {
+        guard let item = renaming else { return }
+        let name = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, name != item.name { store.rename(item, to: name) }
+    }
+
+    /// Focus stays in the search field, so VoiceOver has to be told which card is current.
+    private func announce(count: Bool = false) {
+        let total = rows.count == 1 ? "1 item. " : "\(rows.count) items. "
+        guard let item = current else { Speech.say(empty.stringValue); return }
+        let rank = picks.firstIndex { $0 === item }.map { $0 + 1 }
+        Speech.say((count ? total : "") + item.spoken(rank: rank, of: picks.count))
     }
 
     @objc private func historyChanged() { if isVisible { reload(keep: true) } }
@@ -178,8 +197,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if pinnedItems.isEmpty { pinnedOnly = false }
         rows = store.list(pinnedOnly: pinnedOnly, query: query)
         index = keep ? rows.firstIndex(where: { $0 === old }) ?? min(index, max(0, rows.count - 1)) : 0
-        if !keep { picks = [] }
-        picks.removeAll { pick in !rows.contains { $0 === pick } }
+        // Numbered cards stay picked while you search for the next one.
+        picks.removeAll { pick in !store.items.contains { $0 === pick } }
         if old !== current || !keep { clearPreview() }
         if let item = renaming, !store.items.contains(where: { $0 === item }) {
             renaming = nil
@@ -201,22 +220,27 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let hideChips = renaming != nil || pinnedOnly || pinnedItems.isEmpty || !search.stringValue.isEmpty
         let editing = renaming != nil
         let paused = (NSApp.delegate as? AppDelegate)?.monitor.isPaused == true
-        search.placeholderString = editing ? "Name this clip" : paused ? "Recording paused · Search" : "Search clipboard"
+        search.placeholderString = editing ? "Name this item" : paused ? "Recording paused · Search" : "Search clipboard"
         done.isHidden = !previewing && !editing && picks.isEmpty
         done.title = editing ? "Save" : previewing ? "Done" : "Cancel"
         done.frame = NSRect(x: width - 130, y: top, width: 78, height: 32)
         more.frame = NSRect(x: width - 48, y: top, width: 32, height: 32)
-        more.isHidden = editing || rows.isEmpty
-        batch.isHidden = editing || previewing || picks.count < 2
-        batch.title = picks.allSatisfy(\.isTextual) ? "\(verb) Together" : "Keep on Screen"
+        more.isHidden = editing
+        // Return works on the numbered cards, so say so whenever that isn't just the card under the cursor.
+        // The number counts cards that search has hidden.
+        batch.isHidden = editing || previewing || !picks.contains { $0 !== current }
+        batch.title = picks.count == 1 ? "\(verb) 1 Selected" :
+            picks.allSatisfy(\.isTextual) ? "\(verb) \(picks.count) Together" : "Keep \(picks.count) on Screen"
         batch.frame = NSRect(x: width - 282, y: top, width: 150, height: 32)
-        series.isHidden = batch.isHidden
+        series.isHidden = batch.isHidden || picks.count < 2
         series.frame = NSRect(x: width - 422, y: top, width: 136, height: 32)
-        let end = done.isHidden ? width - 54 : batch.isHidden ? width - 132 : series.isHidden ? width - 284 : width - 424
+        undo.isHidden = !store.canUndoRemove || editing || previewing || !batch.isHidden
+        undo.frame = NSRect(x: (done.isHidden ? width - 54 : width - 134) - 118, y: top, width: 114, height: 32)
+        let end = !undo.isHidden ? undo.frame.minX - 4 : done.isHidden ? width - 54 : batch.isHidden ? width - 132 : series.isHidden ? width - 284 : width - 424
         pins.isHidden = pinnedItems.isEmpty || editing
-        pins.title = pinnedOnly ? "All clips" : "Pinned"
+        pins.title = pinnedOnly ? "All Items" : "Pinned"
         pins.image = NSImage(systemSymbolName: pinnedOnly ? "chevron.backward" : "pin.fill", accessibilityDescription: nil)
-        let searchWidth = min(hideChips ? 450 : 295, end - 18 - (pins.isHidden ? 0 : 106))
+        let searchWidth = min(editing ? 450 : 295, end - 18 - (pins.isHidden ? 0 : 106))
         search.frame = NSRect(x: 16, y: top, width: searchWidth, height: 32)
         pins.frame = NSRect(x: search.frame.maxX + 10, y: top, width: 96, height: 32)
         chips.forEach { $0.removeFromSuperview() }
@@ -250,18 +274,34 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                               height: area.height)
         tiles.values.forEach { $0.removeFromSuperview() }
         tiles = [:]
-        undo.frame = NSRect(x: width - 149, y: 14, width: 126, height: 35)
         empty.isHidden = !rows.isEmpty
-        empty.frame = NSRect(x: 10, y: area.midY-12, width: width-20, height: 24)
-        if store.items.isEmpty {
-            let recording = (NSApp.delegate as? AppDelegate)?.monitor.consentGranted == true
-            empty.stringValue = !recording ? "Choose Start Clipboard History in the Pastefin menu." :
-                paused ? "Recording is paused." : "Copy something to see it here."
-        } else { empty.stringValue = "No matching clips" }
+        let state = emptyState(paused: paused)
+        empty.stringValue = state.text
+        remedy.title = state.button ?? ""
+        remedy.isHidden = empty.isHidden || state.button == nil
+        empty.frame = NSRect(x: 10, y: area.midY - (remedy.isHidden ? 12 : -10), width: width-20, height: 24)
+        let wide = remedy.intrinsicContentSize.width + 20
+        remedy.frame = NSRect(x: (width - wide) / 2, y: area.midY - 32, width: wide, height: 32)
         scroll.isHidden = previewing
         image.frame = area
         preview.frame = area
         renderPreview()
+    }
+
+    private func emptyState(paused: Bool) -> (text: String, button: String?) {
+        guard store.items.isEmpty else { return ("No matching items", nil) }
+        guard (NSApp.delegate as? AppDelegate)?.monitor.consentGranted == true else {
+            return ("Clipboard history is off.", "Start Clipboard History…")
+        }
+        if ClipboardAccess.current == .denied { return ("macOS doesn’t let Pastefin see new copies.", "Allow Clipboard Access…") }
+        return paused ? ("Recording is paused.", "Resume Recording") : ("Copy something to see it here.", nil)
+    }
+
+    @objc private func remedyAction() {
+        guard let app = NSApp.delegate as? AppDelegate else { return }
+        if !app.monitor.consentGranted { close(); app.onboard() }
+        else if ClipboardAccess.current == .denied { close(); ClipboardAccess.openSettings() }
+        else { app.resumeRecording(); reload(keep: true) }
     }
 
     private func frame(at i: Int) -> NSRect {
@@ -291,14 +331,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                 tile.tag = i
                 tile.isBordered = false
                 tile.title = ""
-                tile.age = timeFmt.localizedString(for: item.date, relativeTo: Date())
+                tile.age = ClipItem.age(item.date)
                 if let bid = item.sourceBundleID, let icon = appIcon(bid) { tile.sourceIcon = icon }
                 else { tile.sourceIcon = NSImage(systemSymbolName: item.visual.symbol, accessibilityDescription: nil) }
                 if item.kind == .image, !item.isSecret { tile.picture = store.thumbnail(item) }
                 tile.target = self
                 tile.action = #selector(choose(_:))
-                tile.setAccessibilityLabel(item.listTitle)
-                tile.toolTip = "⌘-click to select multiple clips"
+                tile.toolTip = "⌘-click or ⌘S to select several items"
                 tile.setAccessibilityHelp(verb + ". " + (tile.toolTip ?? ""))
                 tile.dragWriter = { [weak self] in
                     guard let self, self.rows.indices.contains(i), self.rows[i] === item else { return [] }
@@ -311,8 +350,11 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             guard let tile = tiles[i] else { continue }
             tile.rank = picks.firstIndex(where: { $0 === item }).map { $0 + 1 }
             tile.selected = i == index
+            tile.picking = !picks.isEmpty
             tile.shortcut = numbers && i < 9 ? "⌘\(i + 1)" : ""
-            tile.verb = verb
+            tile.hint = picks.isEmpty ? verb + " ↩" : "Select ⌘S"
+            tile.setAccessibilityLabel(item.spoken(rank: tile.rank, of: picks.count))
+            tile.setAccessibilitySelected(tile.selected)
             tile.needsDisplay = true
         }
     }
@@ -368,7 +410,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
 
     func controlTextDidChange(_ obj: Notification) {
         guard renaming == nil else { return }
+        typedSinceDelete = true
         reload(keep: false)
+        announce(count: true)
     }
 
     @objc private func togglePins() {
@@ -399,7 +443,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             layout()
             revealSelection()
         } else if flags.contains(.shift) {
-            picks = index <= i ? Array(rows[index...i]) : Array(rows[i...index].reversed())
+            let range = index <= i ? Array(rows[index...i]) : Array(rows[i...index].reversed())
+            picks += range.filter { item in !picks.contains { $0 === item } }
             index = i
             layout()
             revealSelection()
@@ -408,13 +453,30 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
     }
 
-    private func move(_ delta: Int) {
+    private func move(_ delta: Int, extending: Bool = false) {
         guard !rows.isEmpty else { return }
+        let from = index
         index = max(0, min(rows.count - 1, index + delta))
         revealedID = nil
-        if !picks.isEmpty { picks = []; layout() }
+        if extending && !previewing {
+            let old = rows[from], new = rows[index]
+            // Going back over the last card takes it out again.
+            if from != index, picks.last === old, picks.contains(where: { $0 === new }) { picks.removeLast() }
+            else { for item in [old, new] where !picks.contains(where: { $0 === item }) { picks.append(item) } }
+        }
+        if !picks.isEmpty { layout(headerOnly: true) }
         renderPreview()
         revealSelection()
+        announce()
+    }
+
+    /// ⌘S: the keyboard's ⌘-click.
+    @objc private func selectAction() {
+        guard let item = current, !previewing else { return }
+        if let n = picks.firstIndex(where: { $0 === item }) { picks.remove(at: n) } else { picks.append(item) }
+        layout()
+        revealSelection()
+        announce()
     }
 
     private func use(_ items: [ClipItem], alternate: Bool = false, copy: Bool = false) {
@@ -439,8 +501,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         shelf.show(Array(store.items.prefix(4)))
     }
 
-    @objc private func floatSelection() {
-        let items = selectedItems
+    @objc private func floatSelection(_ sender: Any?) {
+        let items = targets(sender)
         guard items.count <= 9 else { HUD.show("Select up to 9 items"); return }
         close()
         shelf.show(items)
@@ -460,7 +522,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
 
     @objc private func togglePreview() {
-        guard current != nil, picks.count <= 1 else { return }
+        guard current != nil else { return }
         if previewing { clearPreview() } else { previewing = true }
         layout()
         revealSelection()
@@ -476,7 +538,12 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             image.isHidden = false
         } else {
             let text = preview.documentView as! NSTextView
-            text.string = item.isSecret && revealedID != item.id ? item.maskedText + "\n\nPress ⌘I to reveal" : item.text
+            if item.isSecret && revealedID != item.id { text.string = item.maskedText + "\n\nPress ⌘I to reveal" }
+            else {
+                let full = store.fullText(item)
+                text.string = full.utf8.count <= Self.previewLimit || full.count <= Self.previewLimit ? full : full.prefix(Self.previewLimit) +
+                    "\n\n… The preview ends here. \(verb) uses all \(full.count.formatted()) characters."
+            }
             text.scrollToBeginningOfDocument(nil)
             preview.isHidden = false
         }
@@ -511,8 +578,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
 
     @objc private func editAction() {
         guard let item = current, item.isTextual else { return }
+        let revealed = revealedID == item.id
         close()
-        editor.edit(item)
+        editor.edit(item, revealed: revealed)
     }
 
     @objc private func pinAction() {
@@ -520,41 +588,50 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         store.togglePin(item)
     }
 
-    @objc private func deleteAction() {
-        let items = selectedItems
+    @objc private func deleteAction(_ sender: Any?) {
+        let items = targets(sender)
         guard !items.isEmpty else { return }
-        picks = []
+        typedSinceDelete = false
         store.remove(items)
         guard store.canUndoRemove else { return }
         offerUndo()
     }
     private func offerUndo() {
-        undo.isHidden = false
         undoTimer?.invalidate()
-        let t = Timer(timeInterval: 6, repeats: false) { [weak self] _ in
-            self?.undo.isHidden = true
+        // It outlives the window: you can notice a mistake after closing history.
+        let t = Timer(timeInterval: Self.undoLife, repeats: false) { [weak self] _ in
             self?.store.purgeUndo()
+            if self?.isVisible == true { self?.layout(headerOnly: true) }
         }
         RunLoop.main.add(t, forMode: .common)
         undoTimer = t
+        layout(headerOnly: true)
+        Speech.say("Deleted. Press ⌘Z to undo.")
     }
 
     @objc private func undoDelete() {
-        undoTimer?.invalidate()
-        undo.isHidden = true
-        _ = store.undoRemove()
+        let back = store.undoRemove()
+        if !store.canUndoRemove { undoTimer?.invalidate() }
+        reload(keep: true)
+        if let first = back.first, let i = rows.firstIndex(where: { $0 === first }) { index = i }
+        revealSelection()
+        announce()
     }
 
     // MARK: - Context menu
 
     @objc private func batchAction() {
-        if picks.allSatisfy(\.isTextual) { pasteAction() }
-        else { floatSelection() }
+        if picks.count == 1 || picks.allSatisfy(\.isTextual) { pasteAction(nil) }
+        else { floatSelection(nil) }
     }
 
-    @objc private func pasteAction() { use(selectedItems) }
-    @objc private func copyAction() { use(selectedItems, copy: true) }
-    @objc private func pasteAltAction() { use(selectedItems, alternate: true) }
+    /// A menu opened on one card works on that card, even while others are numbered.
+    private func targets(_ sender: Any?) -> [ClipItem] {
+        ((sender as? NSMenuItem)?.representedObject as? ClipItem).map { [$0] } ?? selectedItems
+    }
+    @objc private func pasteAction(_ sender: Any?) { use(targets(sender)) }
+    @objc private func copyAction(_ sender: Any?) { use(targets(sender), copy: true) }
+    @objc private func pasteAltAction(_ sender: Any?) { use(targets(sender), alternate: true) }
     @objc private func secretAction() {
         guard let item = current else { return }
         store.setSecret(item, !item.isSecret)
@@ -601,23 +678,24 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         queue.begin(with: clips, pasteFirst: paster.canAutoPaste)
     }
 
-    private func contextMenu(for item: ClipItem) -> NSMenu? {
+    /// For the numbered cards when `item` is one of them (or `whole` is set), otherwise just for `item`.
+    private func contextMenu(for item: ClipItem, whole: Bool = false) -> NSMenu? {
         guard renaming == nil, let i = rows.firstIndex(where: { $0 === item }) else { return nil }
         index = i
-        if !picks.isEmpty && !picks.contains(where: { $0 === item }) {
-            picks = []
-            layout(headerOnly: true)
-        } else { scrolled() }
+        scrolled()
+        let picked = picks.contains { $0 === item }
+        let group = !previewing && !picks.isEmpty && (picked || whole) ? picks : [item]
         let menu = NSMenu()
         func add(_ title: String, _ selector: Selector, _ key: String = "",
                  _ flags: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let option = menu.addItem(withTitle: title, action: selector, keyEquivalent: key)
             option.target = self
             option.keyEquivalentModifierMask = flags
+            if group.count == 1 { option.representedObject = item }
             return option
         }
-        let count = selectedItems.count
-        if count == 1 || selectedItems.allSatisfy(\.isTextual) {
+        let count = group.count
+        if count == 1 || group.allSatisfy(\.isTextual) {
             _ = add(count == 1 ? verb : "\(verb) Together", #selector(pasteAction), "\r", [])
             if paster.canAutoPaste { _ = add("Copy", #selector(copyAction), "c") }
         }
@@ -643,6 +721,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             }
         }
         menu.addItem(.separator())
+        if !previewing { _ = add(picked ? "Deselect" : "Select", #selector(selectAction), "s") }
         _ = add("Keep on Screen", #selector(floatSelection), "d")
         if count > 1 { _ = add("Paste in Order", #selector(seriesAction), "\r", .shift) }
         else if store.trail.last(2, in: store.items) != nil {
@@ -659,8 +738,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
 
     @objc private func moreAction() {
-        guard let item = current, let menu = contextMenu(for: item) else { return }
-        menu.addItem(.separator())
+        // One numbered card: its own menu. Several: the menu for all of them.
+        let item = picks.count == 1 && rows.contains(where: { $0 === picks[0] }) ? picks[0] : current
+        let menu = item.flatMap { contextMenu(for: $0, whole: picks.count > 1) } ?? NSMenu()
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
         let settings = menu.addItem(withTitle: "Settings…", action: #selector(settingsAction), keyEquivalent: ",")
         settings.target = self
         menu.popUp(positioning: nil, at: .zero, in: more)
@@ -699,13 +780,14 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                 return true
             }
         }
+        let restores = store.canUndoRemove && renaming == nil && (!typedSinceDelete || field?.undoManager?.canUndo != true)
         if cmd && !option && !flags.contains(.control), let field {
             switch code {
             case kVK_ANSI_A: field.selectAll(nil); return true
             case kVK_ANSI_X: field.cut(nil); return true
             case kVK_ANSI_V: field.paste(nil); return true
             case kVK_ANSI_C where field.selectedRange().length > 0 || renaming != nil: field.copy(nil); return true
-            case kVK_ANSI_Z where undo.isHidden || renaming != nil:
+            case kVK_ANSI_Z where !restores:
                 if shift { field.undoManager?.redo() } else { field.undoManager?.undo() }
                 return true
             default: break
@@ -716,8 +798,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             return false
         }
         if enter {
-            if shift && picks.count > 1 { seriesAction(); return true }
-            if picks.count > 1 { batchAction() }
+            if shift && picks.count > 1 && !previewing { seriesAction(); return true }
+            if picks.count > 1 && !previewing { batchAction() }
             else { use(selectedItems, alternate: option) }
             return true
         }
@@ -726,8 +808,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             return true
         }
         if !cmd, !option, !flags.contains(.control) {
-            if code == kVK_UpArrow || (code == kVK_LeftArrow && search.stringValue.isEmpty) { move(-1); return true }
-            if code == kVK_DownArrow || (code == kVK_RightArrow && search.stringValue.isEmpty) { move(1); return true }
+            if code == kVK_UpArrow || (code == kVK_LeftArrow && search.stringValue.isEmpty) { move(-1, extending: shift); return true }
+            if code == kVK_DownArrow || (code == kVK_RightArrow && search.stringValue.isEmpty) { move(1, extending: shift); return true }
         }
         guard cmd, !option, !flags.contains(.control) else { return false }
         let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
@@ -737,20 +819,22 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             return true
         }
         if shift && code != kVK_ANSI_D { return false }
-        if picks.count > 1 && [kVK_ANSI_P, kVK_ANSI_E, kVK_ANSI_R, kVK_ANSI_I].contains(code) { return true }
+        // These work on one item. With others numbered it would be unclear which.
+        if !previewing && picks.contains(where: { $0 !== current }) && [kVK_ANSI_P, kVK_ANSI_E, kVK_ANSI_R, kVK_ANSI_I].contains(code) { return true }
         switch code {
         case kVK_ANSI_F: panel.makeFirstResponder(search); search.currentEditor()?.selectAll(nil)
-        case kVK_ANSI_D: if shift { floatRecent() } else { floatSelection() }
+        case kVK_ANSI_D: if shift { floatRecent() } else { floatSelection(nil) }
         case kVK_ANSI_P: pinAction()
         case kVK_ANSI_R: renameAction()
         case kVK_ANSI_E: editAction()
         case kVK_ANSI_I: revealAction()
+        case kVK_ANSI_S: selectAction()
         case kVK_ANSI_T: moreAction()
         case kVK_ANSI_Comma: settingsAction()
         // In the search field ⌘⌫ deletes the typed text; only with nothing left of the caret does it delete clips.
-        case kVK_Delete where field.map { $0.selectedRange() == NSRange(location: 0, length: 0) } ?? true: deleteAction()
-        case kVK_ANSI_C where (field?.selectedRange().length ?? 0) == 0: copyAction()
-        case kVK_ANSI_Z where !undo.isHidden && !shift: undoDelete()
+        case kVK_Delete where field.map { $0.selectedRange() == NSRange(location: 0, length: 0) } ?? true: deleteAction(nil)
+        case kVK_ANSI_C where (field?.selectedRange().length ?? 0) == 0: copyAction(nil)
+        case kVK_ANSI_Z where restores && !shift: undoDelete()
         case kVK_ANSI_W: close()
         default: return false
         }
@@ -758,7 +842,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
     }
 
     #if DEBUG
+    private var samplePrefix = ""
+
     func debugSnapshots(prefix: String, board: NSPasteboard) {
+        samplePrefix = prefix
         func shot(_ suffix: String) { surface.writeSample(prefix + suffix + ".png") }
         shot("")
         togglePreview()
@@ -804,7 +891,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         select(0, flags: .command)
         precondition(!batch.isHidden)
         key(kVK_Space)
-        precondition(!previewing && !batch.isHidden)
+        precondition(previewing && batch.isHidden && selectedItems.count == 1, "a preview is about the item you see")
+        key(kVK_Space)
+        precondition(!previewing && !batch.isHidden && picks.count == 2)
         precondition(!series.isHidden && series.frame.maxX <= batch.frame.minX, "Paste in Order sits next to Together")
         shot("-multiple")
         let combined = rows[1].text + "\n" + rows[0].text
@@ -834,10 +923,94 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         search.stringValue = "unmatched-search-5429"
         reload(keep: false)
         precondition(rows.isEmpty && !empty.isHidden)
+        checkSelection({ key($0, $1) }, shot)
         print("History interactions passed")
         search.stringValue = ""
         reload(keep: false)
         print("Visible items:", tiles.values.filter { scroll.contentView.bounds.contains($0.frame) }.count)
+    }
+
+    /// Choosing several cards, and nothing getting lost on the way.
+    private func checkSelection(_ key: (Int, NSEvent.ModifierFlags) -> Void, _ shot: (String) -> Void) {
+        func type(_ s: String) {
+            search.stringValue = s
+            controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        var said = ""
+        Speech.heard = { said = $0 }
+        defer { Speech.heard = nil }
+        show(takeFocus: false)
+        key(kVK_RightArrow, .shift)
+        key(kVK_RightArrow, .shift)
+        precondition(picks.map(\.id) == rows.prefix(3).map(\.id), "Shift-arrow selects")
+        precondition(said.contains("number 3 of 3") && said.contains("from"), "VoiceOver hears the card and its number")
+        key(kVK_LeftArrow, .shift)
+        precondition(picks.count == 2, "going back deselects")
+        key(kVK_RightArrow, [])
+        key(kVK_RightArrow, [])
+        precondition(picks.count == 2 && index == 3, "an arrow keeps the selection")
+        type("cover")
+        precondition(picks.count == 2 && rows.count == 2, "searching keeps the selection")
+        key(kVK_ANSI_S, .command)
+        precondition(picks.count == 3 && batch.title.contains("3"), "items from different searches add up")
+        key(kVK_DownArrow, [])
+        shot("-selecting")
+        precondition(batch.title.hasSuffix("3 Together") && !series.isHidden)
+        let menu = contextMenu(for: rows[1])!
+        precondition(picks.count == 3 && menu.items.contains { $0.title == "Select" }, "a menu on another card keeps the selection")
+        let delete = menu.items.first { $0.title == "Delete" }!
+        precondition(targets(delete).map(\.id) == [rows[1].id] && selectedItems.count == 3, "and works on that card alone")
+        let x = pins.frame.minX
+        key(kVK_Escape, [])
+        type("")
+        precondition(picks.isEmpty && pins.frame.minX == x, "Pinned stays put while you type")
+        key(kVK_ANSI_S, .command)
+        precondition(picks.count == 1 && batch.isHidden, "one card under the cursor needs no button")
+        type("cover")
+        precondition(!batch.isHidden && series.isHidden && batch.title.hasSuffix("1 Selected") && selectedItems[0] !== current,
+                     "you can see that Return works on the card you picked, not on this one")
+        key(kVK_Escape, [])
+        type("")
+
+        show(takeFocus: false)
+        move(rows.firstIndex { $0.pinned }!)
+        let pin = current!, pinned = store.pins.count
+        deleteAction(nil)
+        reload(keep: true)   // a visible window does this by itself
+        precondition(store.pins.count == pinned - 1 && !undo.isHidden && undo.frame.minY > scroll.frame.maxY, "Undo sits above the cards")
+        shot("-undo")
+        close()
+        show(takeFocus: false)
+        precondition(!undo.isHidden, "Undo outlives the window")
+        key(kVK_ANSI_Z, .command)
+        precondition(store.pins.count == pinned && current === pin && undo.isHidden)
+
+        renameAction()
+        search.stringValue = "Kept name"
+        keepTypedName()
+        precondition(pin.name == "Kept name", "clicking elsewhere keeps the name")
+        close()
+
+        let board = NSPasteboard(name: .init("dev.local.clipstack.long.\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.setString(String(repeating: "0123456789", count: 3_000), forType: .string)
+        let long = store.add(PasteboardMonitor.read(board, source: nil)!)!
+        show(takeFocus: false)
+        precondition(current === long)
+        togglePreview()
+        precondition((preview.documentView as! NSTextView).string.count == 30_000, "the preview shows all of a long text")
+        close()
+        store.remove(long)
+        store.purgeUndo()
+        show(takeFocus: false)
+
+        let secret = store.items.first { $0.isSecret && $0.name == nil }!
+        precondition(!secret.spoken().contains(secret.text), "VoiceOver doesn't read hidden text")
+        editor.check(secret, path: samplePrefix + "-editor.png")
+        search.stringValue = "unmatched"
+        reload(keep: false)
+        shot("-nomatch")
+        precondition(!more.isHidden, "Settings stay reachable from an empty window")
     }
     #endif
 }

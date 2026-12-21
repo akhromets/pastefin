@@ -160,7 +160,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     private func refreshAccess() {
         let trusted = Paster.isTrusted
-        status.stringValue = trusted && Settings.shared.autoPaste ? "Click a clip to paste it into the active app." : "Click a clip to copy it, then press ⌘V in your app."
+        status.stringValue = trusted && Settings.shared.autoPaste ? "Click an item to paste it into the active app." :
+            Settings.shared.autoPaste ? "Doesn’t work yet: macOS needs your permission. Until then, press ⌘V yourself." :
+            "Click an item to copy it, then press ⌘V in your app."
         restore.isEnabled = trusted && Settings.shared.autoPaste
         let hide = trusted || !Settings.shared.autoPaste
         guard accessRow.isHidden != hide else { return }
@@ -267,12 +269,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// A lower limit works right away, once you agree to what goes. Cancel keeps the old one.
     private func applyLimit(removing count: Int, _ change: () -> Void) {
         if count > 0 {
-            let a = NSAlert()
-            a.messageText = count == 1 ? "Remove 1 item now?" : "Remove \(count.formatted()) items now?"
-            a.informativeText = "They are over the new limit. Pinned items are kept. This can’t be undone."
-            a.addButton(withTitle: "Remove")
-            a.addButton(withTitle: "Cancel")
-            a.buttons[0].hasDestructiveAction = true
+            let a = NSAlert.destructive(count == 1 ? "Remove 1 item now?" : "Remove \(count.formatted()) items now?",
+                                        "Over the new limit. Pinned items are kept. This can’t be undone.", button: "Remove")
             guard a.runModal() == .alertFirstButtonReturn else { refresh(); return }
         }
         change()
@@ -386,7 +384,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             Settings.shared.historyHotKey = s; self?.app.registerHotKeys(); self?.refresh()
         }
         queueRecorder.onChange = { [weak self] s in Settings.shared.queueHotKey = s; self?.app.registerHotKeys(); self?.refresh() }
-        queueRecorder.toolTip = "Optional: start a queue before copying. Click, then press a shortcut; ⌫ clears it. In History, select clips and click Paste in Order."
+        queueRecorder.toolTip = "Optional: turn it on, then copy things in the order you need. Click, then press a shortcut; ⌫ clears it. In History, select items and click Paste in Order."
         clearQueueKey.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Remove shortcut")
         clearQueueKey.isBordered = false
         clearQueueKey.contentTintColor = .tertiaryLabelColor
@@ -404,9 +402,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         restore.toolTip = "Off keeps ordinary history picks ready for ⌘V. Hidden items always request restoration after auto-paste."
         login.target = self; login.action = #selector(toggleLogin)
 
-        let accessNote = NSTextField(labelWithString: "Waiting for Accessibility permission")
-        accessNote.font = .systemFont(ofSize: 12)
-        accessNote.textColor = .secondaryLabelColor
+        let accessNote = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Permission needed")!)
+        accessNote.contentTintColor = .systemOrange
         let accessBtn = NSButton(title: "Open Accessibility Settings…", target: self, action: #selector(openAccess))
         accessBtn.controlSize = .small
         accessRow = NSStackView(views: [accessNote, accessBtn])
@@ -480,12 +477,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         plusMinus.setToolTip("Add an app", forSegment: 0)
         plusMinus.setToolTip("Remove selected apps", forSegment: 1)
         status.font = .systemFont(ofSize: 12)
-        status.textColor = .secondaryLabelColor
+        status.textColor = .quiet
 
         func text(_ title: String, note: Bool = false) -> NSTextField {
             let t = NSTextField(labelWithString: title)
             t.font = .systemFont(ofSize: note ? 12 : 13)
-            t.textColor = note ? .secondaryLabelColor : .labelColor
+            t.textColor = note ? .quiet : .labelColor
             return t
         }
         func row(_ title: String, _ control: NSView) -> NSView {
@@ -525,18 +522,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             return base
         }
         let general = page([
-            group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
-            group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop a paste queue", NSStackView(views: [clearQueueKey, queueRecorder])), hotKeyStatus]),
+            group("Startup", [row("Open at login", login)]),
+            group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop Paste in Order", NSStackView(views: [clearQueueKey, queueRecorder])), hotKeyStatus]),
             group("Pasting", [row("Paste automatically", autoPaste), status, accessRow,
                               row("Paste text without formatting", plain), row("Restore the clipboard after pasting", restore),
                               text("Leave this off to paste the same item again with ⌘V.", note: true)])
         ])
         saveRow = row("Copy and save", saveRecorder)
-        let recordNote = NSTextField(wrappingLabelWithString: "With Only with shortcut, ⌘C stays an ordinary clipboard. Copy and save with the shortcut, or choose Save Clipboard to History in the menu. Copying the same thing twice still pins it.")
+        let recordNote = NSTextField(wrappingLabelWithString: "If you choose Only with shortcut, ⌘C doesn’t save to history. Copy and save with the shortcut, or choose Save Clipboard to History in the menu. Pinning by copying twice works either way.")
         recordNote.font = .systemFont(ofSize: 12)
-        recordNote.textColor = .secondaryLabelColor
+        recordNote.textColor = .quiet
         recordNote.preferredMaxLayoutWidth = 430
-        let recording = group("Recording", [row("Record", recordMode), saveRow, saveStatus, recordNote])
+        let recording = group("Recording", [row("Record", recordMode), saveRow, saveStatus, recordNote, row("Pin an item by copying it twice", doubleCopy)])
         let history = page([
             recording,
             group("Storage", [row("History size", limit), row("Remove unused items", forget), row("Disk space", diskLimit),

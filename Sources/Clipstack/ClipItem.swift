@@ -123,8 +123,42 @@ final class ClipItem: Codable {
         case .rich: return "Formatted text"
         case .link: return "Link"
         case .image: return "Image"
-        case .file: return "Files"
+        case .file: return lineCount > 1 ? "Files" : "File"
         }
+    }
+
+    /// One address and nothing else: not a handle (@mira), a Git remote or a password with an @.
+    var isEmail: Bool {
+        guard kind == .text, text.utf8.count <= 254 else { return false }
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts.joined().contains(where: { $0.isWhitespace || ":/,;<>".contains($0) }) else { return false }
+        let domain = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        return domain.count > 1 && !domain.contains("") && domain.last!.count > 1 && domain.last!.allSatisfy(\.isLetter)
+    }
+
+    var typeLabel: String { isSecret ? "Hidden" : isEmail ? "Email" : kindLabel }
+
+    /// How long ago it was copied.
+    static func age(_ date: Date, now: Date = Date(), spoken: Bool = false) -> String {
+        let seconds = now.timeIntervalSince(date)
+        return seconds < 5 ? "now" : (spoken ? longAge : shortAge).localizedString(fromTimeInterval: -seconds)
+    }
+    private static let shortAge = ageFormatter(.short), longAge = ageFormatter(.full)
+    private static func ageFormatter(_ style: RelativeDateTimeFormatter.UnitsStyle) -> RelativeDateTimeFormatter {
+        let f = RelativeDateTimeFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.unitsStyle = style
+        return f
+    }
+
+    /// What VoiceOver says for a card. Never the text of a hidden item.
+    func spoken(rank: Int? = nil, of total: Int = 0, now: Date = Date()) -> String {
+        var parts = [String(listTitle.prefix(200)), typeLabel]
+        if let sourceName { parts.append("from " + sourceName) }
+        parts.append(Self.age(date, now: now, spoken: true))
+        if pinned { parts.append("pinned") }
+        if let rank { parts.append("selected, number \(rank) of \(total)") }
+        return parts.joined(separator: ", ")
     }
 
     var isSecret: Bool {

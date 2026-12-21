@@ -23,7 +23,10 @@ final class HistoryTile: DraggableClipButton {
     var age = ""
     var selected = false
     var shortcut = ""
-    var verb = ""
+    /// Some cards are numbered, so the cursor alone must not look like one of them.
+    var picking = false
+    /// What the keyboard does with the card under the cursor.
+    var hint = ""
     var rank: Int?
     var actions: (() -> NSMenu?)?
     override var isFlipped: Bool { true }
@@ -43,7 +46,7 @@ final class HistoryTile: DraggableClipButton {
         let radius: CGFloat = 15
         let outline = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         let accent = NSColor.controlAccentColor
-        let active = selected || rank != nil
+        let active = rank != nil || selected && !picking
         NSColor.controlBackgroundColor.withAlphaComponent(0.84).setFill()
         outline.fill()
         NSGraphicsContext.saveGraphicsState()
@@ -64,8 +67,8 @@ final class HistoryTile: DraggableClipButton {
             (active ? accent : NSColor.labelColor).withAlphaComponent(active ? 0.065 : 0.06).setFill()
             outline.fill()
         }
-        (active ? accent : NSColor.separatorColor.withAlphaComponent(0.45)).setStroke()
-        outline.lineWidth = active ? 2 : 1
+        (active ? accent : selected ? .labelColor.withAlphaComponent(0.55) : .separatorColor.withAlphaComponent(0.45)).setStroke()
+        outline.lineWidth = selected && rank != nil ? 3 : active || selected ? 2 : 1
         outline.stroke()
         let w = bounds.width, h = bounds.height
         func label(_ text: String, _ box: NSRect, _ font: NSFont, _ color: NSColor = .labelColor,
@@ -85,12 +88,12 @@ final class HistoryTile: DraggableClipButton {
             image.draw(in: NSRect(x: box.midX - width/2, y: box.midY - height/2, width: width, height: height),
                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
-        let detail = rank.map { "#\($0)" } ?? (!shortcut.isEmpty ? shortcut : selected ? verb + " ↩" : "")
+        let detail = rank.map { "#\($0)" } ?? (!shortcut.isEmpty ? shortcut : selected ? hint : "")
         let small = NSFont.systemFont(ofSize: 12, weight: .medium)
         let source = clip.sourceName ?? clip.kindLabel
         if let icon = sourceIcon { drawImage(icon, NSRect(x: 13, y: 11, width: 28, height: 28)) }
         label(source, NSRect(x: 46, y: 17, width: w-118, height: 18), .systemFont(ofSize: 13, weight: .semibold))
-        label(age, NSRect(x: w-76, y: 18, width: 59, height: 16), .systemFont(ofSize: 11), .secondaryLabelColor, right: true)
+        label(age, NSRect(x: w-76, y: 18, width: 59, height: 16), .systemFont(ofSize: 11), .quiet, right: true)
         let body = NSRect(x: 16, y: 62, width: w-32, height: h-100)
         if let picture {
             let area = NSRect(x: 3, y: 49, width: w-6, height: h-88)
@@ -105,10 +108,9 @@ final class HistoryTile: DraggableClipButton {
             }
             let font: NSFont = code ? .monospacedSystemFont(ofSize: 13, weight: .regular)
                 : .systemFont(ofSize: value.count < 19 ? 19 : 16, weight: value.count < 48 ? .medium : .regular)
-            label(value, body, font, clip.isSecret ? .secondaryLabelColor : .labelColor, wrap: true)
+            label(value, body, font, clip.isSecret ? .quiet : .labelColor, wrap: true)
         }
-        let kind = clip.isSecret ? "Hidden" : clip.visual.symbol == "envelope.fill" ? "Email" : clip.kindLabel
-        label(clip.pinned ? "Pinned · " + kind : kind, NSRect(x: 17, y: h-32, width: w-94, height: 18), small, .secondaryLabelColor)
-        label(detail, NSRect(x: w-82, y: h-32, width: 65, height: 18), small, accent, right: true)
+        label(clip.pinned ? "Pinned · " + clip.typeLabel : clip.typeLabel, NSRect(x: 17, y: h-32, width: w-108, height: 18), small, .quiet)
+        label(detail, NSRect(x: w-92, y: h-32, width: 75, height: 18), small, .accentText, right: true)
     }
 }

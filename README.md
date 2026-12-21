@@ -37,7 +37,7 @@ Copy a name, an email address and a link. Choose **Keep Last Four on Screen** fr
 To pick your own set, **⌘-click** up to nine cards in history and press **⌘D**. To combine several pieces of text instead, select them in order and press **Return**.
 
 <p align="center">
-  <img src="site/shelf.png" width="324" alt="A floating set of reusable clips">
+  <img src="site/shelf.png" width="324" alt="A floating window with four items kept on screen">
 </p>
 
 ## Fill a form in order
@@ -81,10 +81,10 @@ The script runs the self-tests and signs the app locally with the hardened runti
 
 Choose **Start Clipboard History** to record new copies. **Not Now** keeps recording off across launches. To start later, use the menu bar.
 
-Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security → Accessibility**. Enable Pastefin there for automatic paste and queues. Without permission, choose an item and press <kbd>⌘V</kbd> yourself.
+Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security → Accessibility**. Enable Pastefin there for automatic paste and **Paste in Order**. Without permission, choose an item and press <kbd>⌘V</kbd> yourself.
 
 > [!TIP]
-> Already using ⇧⌘V for “Paste and Match Style”? Change the history shortcut in **Settings**. You can also turn on **Open at login** there.
+> Already using ⇧⌘V for “Paste and Match Style”? Change the history shortcut in **Settings**. The first-launch window turns on **Open at login** unless you clear it.
 
 ## Everyday shortcuts
 
@@ -93,8 +93,9 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 | **Find a copy** | Open history and type `@chrome invoice`. Search includes text recognized in screenshots. |
 | **Keep a snippet** | Press <kbd>⌘C</kbd> twice quickly to pin it. Give it a searchable name with <kbd>⌘R</kbd> in history. |
 | **Use a recent copy** | Hold ⌘ to see numbers. Press ⌘1 through ⌘9 to use a result directly. |
-| **Inspect a clip** | Space opens a preview. Use ⇧Space while searching. Right-click or press ⌘T for actions. |
-| **Undo a deletion** | Press <kbd>⌘Z</kbd> within six seconds while history is still open. |
+| **See the whole item** | Space opens a preview. Use ⇧Space while searching. Right-click or press ⌘T for actions. |
+| **Select several** | <kbd>⌘</kbd>-click cards or press <kbd>⌘S</kbd>. The selection stays while you search. |
+| **Undo a deletion** | Press <kbd>⌘Z</kbd> in history within five minutes. |
 
 [Explore shortcuts and mouse actions →](docs/GUIDE.md)
 

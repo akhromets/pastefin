@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Selecting several items** works with search and the keyboard: the selection stays while you type or move, ⌘S selects a card, ⇧ with an arrow extends, and the button shows how many are selected.
+- **Undo Delete** lasts five minutes and survives closing history. Before, it was six seconds.
+- The preview shows the full text instead of the first 20,000 characters.
+- Clicking elsewhere keeps a name you typed. The editor warns before it drops unsaved changes.
+- The editor keeps a hidden item covered until you choose **Show and Edit**.
+- The first-launch window says when unused items expire and turns on **Open at login** unless you clear it.
+- An empty history window has a button to start, resume or allow recording.
+- VoiceOver reads each card, the selection, search results and messages. Small text is easier to read in both themes.
+- ⌘W and ⌘Q work in Settings. Return no longer confirms a deletion.
+- Only a real address is labelled **Email**. Fresh copies say **now**.
+- Clearer names: **Paste in Order** instead of queue, **Keep on Screen** instead of shelf.
 - **Paste Together** keeps the concealed mark when one of the clips was masked by hand. Before, only passwords Pastefin recognized itself were marked.
 - With **Only with shortcut**, an ordinary copy of a password no longer shows a message, a refused save no longer carries over to the next copy, and an image copied twice is searchable right away.
 - Search stays fast on long histories.

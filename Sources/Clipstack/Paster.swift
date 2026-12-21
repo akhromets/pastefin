@@ -143,7 +143,9 @@ final class Paster {
                 }
             }
         } else if Settings.shared.autoPaste && !Self.isTrusted {
-            HUD.show("Copied — press ⌘V", detail: "Allow Accessibility for auto-paste")
+            // Once per launch is a hint, every time is nagging. Settings and the menu keep saying it.
+            HUD.show("Copied — press ⌘V", detail: Self.hintedAccess ? nil : "Allow Accessibility for auto-paste")
+            Self.hintedAccess = true
         } else {
             HUD.show("Copied — press ⌘V")
         }
@@ -179,6 +181,8 @@ final class Paster {
             e.postToPid(pid)
         }
     }
+
+    private static var hintedAccess = false
 
     static func requestAccessibility() {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary

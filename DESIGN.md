@@ -4,15 +4,16 @@ Pastefin is for moving several things between apps without planning ahead. These
 
 ## Copy first, decide later
 
-- **No arming.** By default every ⌘C is recorded once you allow history, so you never switch on a mode before copying. Paste in order, the shelf and combining text all work on copies you have already made. If you would rather choose, **Only with shortcut** records just what you save with ⇧⌘C.
+- **No arming.** By default every ⌘C is recorded once you allow history, so you never switch on a mode before copying. Paste in order, items kept on screen and combining text all work on copies you have already made. If you would rather choose, **Only with shortcut** records just what you save with ⇧⌘C.
 - **⇧⌘V opens history.** One strip of cards, newest on the left. Click or press Return to use a card. A pick stays on the clipboard for another ⌘V.
 - **Paste goes where you were typing.** The history panel takes keyboard focus without activating Pastefin. It opens on the screen of the front window, not wherever the mouse is.
 - **Stable numbers.** Using a card does not reorder the strip, so ⌘1–⌘9 stay predictable. Pins keep their own order.
+- **Nothing you did gets lost by accident.** A selection survives searching, a typed name survives a click elsewhere, a deletion can be undone for five minutes, and unsaved edits ask first.
 - **Short memory, not curation.** By default, unpinned copies expire seven days after their last use. Pressing ⌘C twice pins something worth keeping.
 
 ## Every shortcut has a mouse path
 
-Keys are faster, never required. Select several cards and buttons appear to combine them or paste them in order. Every card action is in the right-click menu, which also shows its shortcut so the keys are learned on the way. The shelf works by click and drag. Without Accessibility, a click copies and you press ⌘V. Global shortcuts use physical key codes, so they work with any keyboard layout. Only the history shortcut is active by default. The save shortcut joins it when you record only what you choose.
+Keys are faster, never required. Select several cards and buttons appear to combine them or paste them in order. Every card action is in the right-click menu, which also shows its shortcut so the keys are learned on the way. The items kept on screen work by click and drag. Without Accessibility, a click copies and you press ⌘V. Global shortcuts use physical key codes, so they work with any keyboard layout. Only the history shortcut is active by default. The save shortcut joins it when you record only what you choose. VoiceOver reads cards, selection and messages, but never a hidden text. Small text keeps a contrast of at least 4.5.
 
 ## Private by default
 
