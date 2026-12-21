@@ -3,8 +3,8 @@ const story = document.querySelector('#story');
 const example = document.querySelector('#example img');
 const workflows = [
   [story.querySelector('h3').textContent, story.querySelector('p').textContent, 'history-light.png', example.alt],
-  ['Keep a few clips in reach.', 'Select up to nine items and open a small floating window. Click or drag a clip into another app. The shelf stays put as you switch windows.', 'shelf.png', 'Floating shelf with four selected clips'],
-  ['One shortcut, one field at a time.', 'Choose Paste in Order and select clips in the order you need them. Press ⌘V for each next field. This workflow requires Accessibility permission.', 'sequence.png', 'A name, email address and link numbered in paste order']
+  ['Keep a few clips in reach.', '⌘-click up to nine cards, then press ⌘D. Click or drag a clip into another app. The shelf stays put as you switch windows.', 'shelf.png', 'Floating shelf with four selected clips'],
+  ['One shortcut, one field at a time.', '⌘-click cards in the order you need them, then press ⇧Return. Press ⌘V for each next field. This workflow requires Accessibility permission.', 'sequence.png', 'Two selected cards numbered in paste order']
 ];
 tabs.forEach((button, index) => {
   button.onclick = () => {

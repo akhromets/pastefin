@@ -49,3 +49,10 @@ footer{padding-block:36px;gap:26px;font-size:14px}footer .brand{margin-right:aut
 .command button:hover{background:#ffffff40}
 #brew .brew-help:empty{margin:0}
 @media(max-width:540px){#brew{padding:20px}.command{flex-wrap:wrap;gap:8px;padding:12px}#brew code{font-size:13px}.command button{margin-left:auto}}
+
+.window img, #example img:not([src="shelf.png"]) {
+  aspect-ratio: 1.85;
+  object-fit: cover;
+  object-position: left;
+}
+#example img:not([src="shelf.png"]) { width: 86%; max-width: 86%; }
