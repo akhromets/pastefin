@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 
 /// `Clipstack --selftest`: checks capture filtering and history logic on a private pasteboard
-/// and a temporary store. Never touches the real clipboard or your history.
+/// and a temporary store, with default preferences. Never touches the real clipboard, your history or settings.
 enum SelfTest {
     private static var failures = 0
 
@@ -24,6 +24,10 @@ enum SelfTest {
             for (t, d) in pairs { it.setData(d, forType: t) }
             pb.writeObjects([it])
         }
+
+        ClipboardAccess.probe = { .allowed }
+        check(Settings.shared.historyLimit == 300 && Settings.shared.doubleCopyPins && !Settings.shared.skipSecrets,
+              "tests start from default preferences, not yours")
 
         print("Capture filtering")
         put([(.string, Data("hello мир".utf8))])
@@ -66,7 +70,7 @@ enum SelfTest {
 
         store.togglePin(store.items[1])  // pin "second"
         check(store.list().map(\.text) == ["first", "second"], "pins stay in time order in «Все» (numbers are pure recency)")
-        check(store.list(scope: .pinned).map(\.text) == ["second"], "pinned tab lists pins")
+        check(store.list(pinnedOnly: true).map(\.text) == ["second"], "pinned tab lists pins")
         check(store.list(query: "FIR").map(\.text) == ["first"], "search is case-insensitive")
         check(store.list(query: "fi zz").isEmpty, "all search words must match")
         put([(.string, Data("ёлка привет".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!)
@@ -75,12 +79,25 @@ enum SelfTest {
         store.rename(store.items[0], to: "  Ёлочный текст ")
         check(store.items[0].pinned && store.items[0].name == "Ёлочный текст", "naming trims and pins")
         check(store.list(query: "ёлочный").count == 1, "search finds pin names")
-        check(store.list(scope: .pinned).map(\.text) == ["second", "ёлка привет"], "new pins go to the end (stable numbers)")
+        check(store.list(pinnedOnly: true).map(\.text) == ["second", "ёлка привет"], "new pins go to the end (stable numbers)")
         store.movePin(store.items[0], by: -1)
-        check(store.list(scope: .pinned).map(\.text) == ["ёлка привет", "second"], "pins can be reordered")
+        check(store.list(pinnedOnly: true).map(\.text) == ["ёлка привет", "second"], "pins can be reordered")
         put([(.string, Data("https://a.example".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!)
-        check(store.list(scope: .links).count == 1 && store.list(scope: .text).allSatisfy { $0.kind != .link }, "type filters")
         check(store.list(query: "@nothing").isEmpty, "@app filters by source app")
+        do {
+            let found = ClipItem(kind: .text, fullText: "Crème BRÛLÉE recipe", hash: "", source: nil)
+            func finds(_ q: String) -> Bool { found.matches(SearchTerm.parse(q)) }
+            check(finds("creme brulee") && finds("BRÛLÉE") && !finds("brulees"), "search ignores case and accents")
+            found.sourceName = "Safari"
+            found.name = "Dessert"
+            check(finds("@safari dess") && !finds("@dessert") && !finds("safari2"), "app and name are searchable once set")
+            found.ocrText = "ВЕСНА"
+            check(finds("весна"), "recognized text is searchable once set")
+            found.setText("other words")
+            check(finds("other") && !finds("creme"), "search follows edits")
+            found.secret = true
+            check(!finds("other") && finds("dessert"), "masking removes the text from search")
+        }
         let doomed = store.items[0], before = store.items.map(\.id)
         store.remove(doomed)
         check(!store.items.contains { $0 === doomed }, "delete removes the item")
@@ -111,12 +128,14 @@ enum SelfTest {
         let perms = (try? FileManager.default.attributesOfItem(atPath: tmp.appendingPathComponent("index.json").path))?[.posixPermissions] as? Int
         check(perms == 0o600, "index file is private (0600)")
 
-        let oldLimit = UserDefaults.standard.object(forKey: "historyLimit")
         Settings.shared.historyLimit = 20
         for i in 0..<30 { put([(.string, Data("n\(i)".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!) }
         check(store.items.filter { !$0.pinned }.count == 20 && store.items.contains { $0.pinned },
               "limit drops the oldest but never pinned")
-        UserDefaults.standard.set(oldLimit, forKey: "historyLimit")
+        let kept30 = store.items.count
+        check(store.surplus(count: 25).isEmpty && store.surplus(count: 5).count == 15 && store.items.count == kept30,
+              "Settings can count what a lower limit removes without removing it")
+        Settings.shared.historyLimit = 300
 
         store.clear(keepPinned: true)
         check(store.items.count == 2 && store.items.allSatisfy(\.pinned), "clear keeps pinned")
@@ -133,7 +152,7 @@ enum SelfTest {
         for i in [old, used, kept] { i.date = weekAgo }
         mem.togglePin(kept)
         mem.markUsed(used)
-        let gone = mem.forgetOld(after: 7 * 86_400)
+        let gone = mem.forgetOld()
         check(gone == 1 && !mem.items.contains { $0 === old }, "unpinned items you haven't touched for a week are forgotten")
         check(mem.items.contains { $0 === used }, "pasting something keeps it")
         check(mem.items.contains { $0 === kept }, "pinned items are never forgotten")
@@ -198,6 +217,25 @@ enum SelfTest {
         store.updateText(ed, "SELECT 1;")
         check(store.fullText(ed) == "SELECT 1;" && ed.kind == .text && ed.hash == Hashing.text("SELECT 1;"), "edited text is saved as plain text")
 
+        do {
+            let same = HistoryStore(directory: tmp.appendingPathComponent("same"), testCipher: vault)
+            let first = same.add(text("alpha")!)!, second = same.add(text("beta")!)!
+            same.rename(first, to: "Greek")
+            same.setSecret(first, true)
+            check(same.updateText(second, "alpha") && same.items.count == 1 && same.items[0] === second &&
+                  second.pinned && second.name == "Greek" && second.isSecret, "editing into a copy of another item merges them, with pin, name and mask")
+            check(!FileManager.default.fileExists(atPath: same.directory.appendingPathComponent("blobs/\(first.id)").path),
+                  "the merged item leaves no files behind")
+            let other = same.add(text("gamma")!)!
+            same.rename(other, to: "Third")
+            same.updateText(other, "alpha")
+            check(same.items.count == 2, "two pins with the same text both stay")
+            let limits = same.add(text("one")!)!
+            _ = same.add(text("two")!)
+            limits.date = Date().addingTimeInterval(-8 * 86_400)
+            check(same.surplus(days: 30).isEmpty && same.trim() == 1 && !same.items.contains { $0 === limits }, "a changed limit applies right away")
+        }
+
         print("Recovery")
         mem.remove(fresh)
         mem.purgeUndo()
@@ -208,9 +246,19 @@ enum SelfTest {
         try! bad.write(to: index)
         let damaged = HistoryStore(directory: memDir, testCipher: vault)
         damaged.saveNow()
+        check(damaged.canStartFresh && !mem.canStartFresh, "an unreadable history can be set aside, a working one can't")
         check(damaged.loadFailed && (try? Data(contentsOf: index)) == bad && mem.data(kept, kept.reps[0]) != nil, "invalid index and blobs survive quit")
         try! FileManager.default.removeItem(at: index)
         check(HistoryStore(directory: memDir, testCipher: vault).loadFailed, "missing index with existing blobs blocks recording")
+
+        do {
+            let broken = HistoryStore(directory: memDir, testCipher: vault)
+            let aside = try! broken.setAside()
+            let clean = HistoryStore(directory: memDir, testCipher: vault)
+            check(!clean.loadFailed && clean.items.isEmpty, "a new history starts after setting the old one aside")
+            check(FileManager.default.fileExists(atPath: aside.appendingPathComponent("blobs/\(kept.id)/\(kept.reps[0].file)").path),
+                  "and the old files are kept")
+        }
 
         print("Privacy")
         for value in ["MySecret!123", "curl -H 'Authorization: Bearer demo12345678'",
@@ -220,7 +268,7 @@ enum SelfTest {
             check(PasteboardMonitor.shouldRecord(sample, skipSecrets: false), "optional capture works")
         }
         check(PasteboardMonitor.shouldRecord(text("let total = price * count")!, skipSecrets: true), "ordinary code survives")
-        check(!manual.matches(["Local"]) && manual.matches(["RAM"]), "secret searchable only by metadata")
+        check(!manual.matches(SearchTerm.parse("Local")) && manual.matches(SearchTerm.parse("RAM")), "secret searchable only by metadata")
 
         print("Paste destination")
         let target = PasteTarget(pid: 7, window: 10)
@@ -361,6 +409,16 @@ enum SelfTest {
         check(pb.types?.contains(Paster.concealed) == true, "a pasted secret is marked concealed for other clipboard tools")
         writer.writeText("plain words")
         check(pb.types?.contains(Paster.concealed) == false, "ordinary text is pasted unmarked")
+        writer.pasteText("correct horse\nuser name", sensitive: true)
+        check(pb.types?.contains(Paster.concealed) == true, "pasting together keeps the mark of a manually masked item")
+        do {
+            let files = ["/tmp/a b.txt", "/tmp/c.txt"].map { URL(fileURLWithPath: $0) }
+            pb.clearContents()
+            pb.writeObjects(files.map { $0 as NSURL })
+            let both = HistoryStore(directory: tmp.appendingPathComponent("files"), testCipher: vault)
+            let dragged = PanelController.dragItems(both.add(PasteboardMonitor.read(pb, source: nil)!)!, store: both)
+            check(dragged.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:))?.path } == files.map(\.path), "dragging a clip of several files carries all of them")
+        }
 
         print("Record only with shortcut")
         do {
@@ -389,6 +447,41 @@ enum SelfTest {
             check(picky.saveCurrent()?.text == "already copied", "Save Clipboard keeps what is on the clipboard now")
             picky.tick()
             check(chosen.items.count == 4, "and isn't recorded twice")
+
+            var secrets = 0, skipped = 0
+            picky.onSkippedSecret = { secrets += 1 }
+            picky.onSkippedSave = { skipped += 1 }
+            Settings.shared.skipSecrets = true
+            copy("Ram3Local!Dev7q")
+            check(secrets == 0, "an ordinary copy of a password says nothing: it was never going to be saved")
+            copy("Ram3Local!Dev7q")
+            check(secrets == 1 && chosen.items.count == 4, "copying it twice asks to keep it, and the filter says no")
+            picky.armForNextCopy()
+            copy("Other4Local!Dev7q")
+            copy("a later ordinary copy")
+            check(secrets == 2 && chosen.items.count == 4, "a refused save doesn't carry over to the next copy")
+            Settings.shared.skipSecrets = false
+            picky.armForNextCopy()
+            put([(.string, Data("private".utf8)), (Paster.concealed, Data())])
+            picky.tick()
+            copy("another ordinary copy")
+            check(skipped == 1 && chosen.items.count == 4, "saving a private copy is refused with a reason")
+            var denied = 0
+            picky.onAccessDenied = { denied += 1 }
+            ClipboardAccess.probe = { .denied }
+            pb.clearContents()
+            picky.tick()
+            ClipboardAccess.probe = { .allowed }
+            check(denied == 1, "a refusal by macOS is reported")
+        }
+        do {
+            var resumed = 0
+            let timed = PasteboardMonitor(store: session, pasteboard: pb)
+            timed.onAutoResume = { resumed += 1 }
+            timed.pause(for: -1)
+            timed.tick()
+            timed.tick()
+            check(resumed == 1 && !timed.isPaused, "a timed pause ends once and says so")
         }
         func capture(_ value: String) {
             put([(.string, Data(value.utf8))])
@@ -438,8 +531,12 @@ enum SelfTest {
         let nextSession = HistoryStore(directory: session.directory, testCipher: vault)
         check(nextSession.trail.last(1, in: nextSession.items) == nil, "restart cannot pull an old item into a series")
 
+        print("Text recognition languages")
+        let vision = ["en-US", "fr-FR", "de-DE", "zh-Hans", "zh-Hant", "ru-RU", "uk-UA"]
+        check(OCR.pick(["uk-UA", "de-AT"], from: vision) == ["uk-UA", "de-DE", "en-US", "ru-RU"], "your languages come first")
+        check(OCR.pick(["zh-Hant-TW", "xx"], from: vision) == ["zh-Hant", "en-US", "ru-RU"], "the right Chinese script; unknown languages are ignored")
+
         print("Updates")
-        #if PUBLIC_RELEASE && !STORE
         let feed = Data("""
         [{"tag_name":"v8.0.0","draft":true,"prerelease":false},
          {"tag_name":"v9.0.0","draft":false,"prerelease":true},
@@ -448,7 +545,6 @@ enum SelfTest {
         """.utf8)
         check((try? Release.publicVersion(feed, installed: "2.0.0")) == "v2.10.0", "latest stable public version")
         check(try! Release.publicVersion(feed, installed: "2.10.0") == nil, "no public downgrade")
-        #endif
         check(Release.newer("v1.10.0", than: "1.9.9"), "numeric version order")
         for tag in ["v1.1.0", "v1.0.9", "v1.2.0-rc1", "v2..0", "v02.0.0", "main"] {
             check(!Release.newer(tag, than: "1.1.0"), "reject \(tag)")

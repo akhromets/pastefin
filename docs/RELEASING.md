@@ -1,6 +1,6 @@
 # Releasing Pastefin
 
-`./tools/release.sh` builds the public update channel by default. It always checks that the release public key matches `tools/update-public-key.txt`. The public client reads the most recent 100 GitHub releases, skips drafts and prereleases, and picks the highest newer `vMAJOR.MINOR.PATCH` tag. A commit or tag alone does not trigger an update. The Store preview and sandbox lab have separate identities and never use this updater.
+`./tools/release.sh` checks that the release public key matches `tools/update-public-key.txt`. Pastefin reads the most recent 100 GitHub releases, skips drafts and prereleases, and picks the highest newer `vMAJOR.MINOR.PATCH` tag. A commit or tag alone does not trigger an update.
 
 ## Signing material
 
@@ -13,7 +13,7 @@ Release builds include arm64 and x86_64 and are signed with the hardened runtime
 ## Prepare locally
 
 1. Increment `VERSION` (for example, `2.1.1`). Keep all three components numeric with no leading zeros. Add the changes to [CHANGELOG.md](../CHANGELOG.md).
-2. Run `./tools/release.sh`. It runs self-tests, signs the bundle, creates and verifies the update ZIP and signature, then mounts the DMG read-only and compares its app with the original. Nothing is published in this step.
+2. Run `./tools/test-ui.sh`, then `./tools/release.sh`. It runs self-tests, signs the bundle, creates and verifies the update ZIP and signature, then mounts the DMG read-only and compares its app with the original. Nothing is published in this step.
 3. Confirm that the installed app and the build trust the same public key. Run this for each bundle and compare the output.
 
 ```sh
@@ -31,7 +31,7 @@ Commit and push the reviewed source, then run from that same clean commit with a
 ./tools/release.sh --publish
 ```
 
-This checks for a clean checkout at the pushed main commit, rebuilds, and attaches the DMG, ZIP, ZIP signature and SHA256SUMS.txt to a new GitHub Release.
+This checks for a clean checkout at the pushed main commit, rebuilds, and attaches the DMG, ZIP, ZIP signature and SHA256SUMS.txt to a new GitHub Release. It then runs `./tools/update-links.sh`, which points the README and website at the new version. Commit and push those two files. Doing it after publishing keeps the download links working the whole time.
 
 Check that the release is visible without GitHub credentials. On the previous installed version, check for updates and approve the restart. Verify the new version, pins, recording pause and auto-paste. If launch fails, quit Pastefin and reinstall a compatible build made with the original signing directory. The bundle swap is atomic, but there is no automatic rollback after a failed launch.
 
@@ -39,16 +39,6 @@ Check that the release is visible without GitHub credentials. On the previous in
 
 After publishing a stable tag, update `Formula/pastefin.rb` in [akhromets/homebrew-tap](https://github.com/akhromets/homebrew-tap). Check that the tag points to the release commit. Download its GitHub source tarball, run `shasum -a 256` on it and update the URL and SHA-256 together. Make sure `build.sh --public` still works inside Homebrew’s build sandbox. Verify a fresh install and `brew test akhromets/tap/pastefin` before announcing the update. Homebrew users update with `brew upgrade`, and the app's update check tells them so.
 
-## Private channel
-
-The private GitHub CLI updater is opt-in:
-
-```sh
-PASTEFIN_PRIVATE=1 ./tools/release.sh
-```
-
-A private build needs an up-to-date Homebrew installation of `gh`, signed in with access to `akhromets/pastefin`, and a release signed with the key the installation trusts. With several GitHub accounts, open **Settings → Updates**, pick a login and choose **Test Access**. That login is used for checks and downloads, and your terminal keeps its active account. If the account is missing, run `gh auth login --hostname github.com`, then click **Reload Accounts**. Signing in through GitHub CLI can change its active login. Use `gh auth switch` to change it back.
-
 ## Before wider distribution
 
-For broad distribution, sign with a Developer ID, notarize and staple, then test the downloaded DMG and an upgrade from the previous version on a clean Mac. Run the sandbox checks in [SANDBOX.md](SANDBOX.md) on macOS 14 and the current macOS.
+For broad distribution, sign with a Developer ID, notarize and staple, then test the downloaded DMG and an upgrade from the previous version on a clean Mac. Test on macOS 14 and the current macOS.

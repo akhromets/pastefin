@@ -1,7 +1,8 @@
 #!/bin/zsh
-# Builds Pastefin.app into ./build. Usage: ./build.sh [--install|--release|--public|--store|--sandbox]
+# Builds Pastefin.app into ./build. Usage: ./build.sh [--install|--release|--public]
 #   --install  copies the app to ~/Applications and launches it.
-#   --release  universal, signed public-channel release (PASTEFIN_PRIVATE=1 for the GitHub CLI channel).
+#   --public   ad hoc signed build in build/public. Needs no signing files; Homebrew uses it.
+#   --release  universal build signed with the release certificate, plus the update ZIP and DMG.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -10,38 +11,24 @@ BUNDLE_ID=dev.local.clipstack
 
 VERSION=$(cat VERSION)
 [[ "$VERSION" =~ '^[0-9]+[.][0-9]+[.][0-9]+$' ]] || exit 1
-if [[ "${1:-}" == "--store" ]]; then
-  APP=build/store/Pastefin.app
-  BUNDLE_ID=com.akhromets.Pastefin.StorePreview
-  UPDATE_KEY=""
-  flags=(-c release --scratch-path build/store-work -Xswiftc -DSTORE)
-elif [[ "${1:-}" == "--sandbox" ]]; then
-  APP=build/PastefinLab.app
-  BUNDLE_ID=com.akhromets.Pastefin.SandboxLab
-  UPDATE_KEY=""
-  flags=(-c debug --scratch-path build/lab -Xswiftc -DSTORE -Xswiftc -DSANDBOX_PROBE)
-elif [[ "${1:-}" == "--public" ]]; then
-  APP=build/public/Pastefin.app
-  UPDATE_KEY=$(cat tools/update-public-key.txt)
-  flags=(-c release --scratch-path build/public-work -Xswiftc -DPUBLIC_RELEASE)
-else
-  mkdir -p .signing
-  chmod 700 .signing
-  flags=(-c release)
-  if [[ "${1:-}" == "--release" ]]; then
+# Every build trusts the published release key, so it can update itself from GitHub Releases.
+UPDATE_KEY=$(cat tools/update-public-key.txt)
+flags=(-c release)
+case "${1:-}" in
+  ""|--install) ;;
+  --public)
+    APP=build/public/Pastefin.app
+    flags+=(--scratch-path build/public-work)
+    ;;
+  --release)
     flags+=(--arch arm64 --arch x86_64)
-    # Releases use the public update channel unless you opt into the private GitHub CLI one.
-    if [[ "${PASTEFIN_PRIVATE:-0}" != 1 ]]; then
-      [[ -f .signing/update.key ]] || { echo "Missing release key. Use the original signing checkout."; exit 1; }
-      flags+=(-Xswiftc -DPUBLIC_RELEASE)
+    [[ -f .signing/update.key ]] || { echo "Missing release key. Use the original signing checkout."; exit 1; }
+    if [[ "$(swift tools/sign-update.swift)" != "$UPDATE_KEY" ]]; then
+      echo "Release key mismatch: this checkout's .signing/update.key is not the published one"; exit 1
     fi
-  fi
-  UPDATE_KEY=$(umask 077; swift tools/sign-update.swift)
-  # Every release must be signed with the key installed copies trust, whatever the channel.
-  if [[ "${1:-}" == "--release" && "$UPDATE_KEY" != "$(cat tools/update-public-key.txt)" ]]; then
-    echo "Release key mismatch: this checkout's .signing/update.key is not the published one"; exit 1
-  fi
-fi
+    ;;
+  *) echo "Usage: ./build.sh [--install|--release|--public]"; exit 2 ;;
+esac
 swift build "${flags[@]}"
 binary="$(swift build "${flags[@]}" --show-bin-path)/Pastefin"
 if [[ "${1:-}" == "--release" ]]; then
@@ -85,16 +72,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-if [[ "${1:-}" == "--sandbox" || "${1:-}" == "--store" ]]; then
-  codesign --force --options runtime --sign - --entitlements tools/Sandbox.entitlements "$APP"
-  codesign --verify --strict --deep "$APP"
-  echo "Built $APP"
-  exit 0
-fi
 if [[ "${1:-}" == "--public" ]]; then
   codesign --force --options runtime --sign - "$APP"
   codesign --verify --strict --deep "$APP"
-  echo "Built $APP for local testing only"
+  echo "Built $APP"
   exit 0
 fi
 
@@ -102,6 +83,8 @@ fi
 # (your login keychain is not touched). The app's identity then stays the same across rebuilds,
 # so the Accessibility permission survives updates. Falls back to ad-hoc if anything fails.
 SIGN_DIR="$PWD/.signing"
+mkdir -p "$SIGN_DIR"
+chmod 700 "$SIGN_DIR"
 KC="$SIGN_DIR/clipstack.keychain-db"
 KC_PASS_FILE="$SIGN_DIR/local-password"
 if [[ ! -f "$KC" && ! -f "$KC_PASS_FILE" ]]; then

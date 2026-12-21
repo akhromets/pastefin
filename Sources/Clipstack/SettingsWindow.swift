@@ -83,16 +83,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Ignored apps that are installed on this Mac. Others stay in the list silently, in case they're installed later.
     private var shownApps: [(id: String, url: URL)] = []
     private var sections: [NSView] = []
-    #if !STORE && !PUBLIC_RELEASE
-    private let names = ["General", "History", "Privacy", "Updates"]
-    #else
     private let names = ["General", "History", "Privacy"]
-    #endif
-    private let symbols = ["gearshape", "clock.arrow.circlepath", "hand.raised", "arrow.triangle.2.circlepath"]
-    private let account = NSPopUpButton()
-    private let result = NSTextField(wrappingLabelWithString: "")
-    private let testAccess = NSButton()
-    private var request = UUID()
+    private let symbols = ["gearshape", "clock.arrow.circlepath", "hand.raised"]
     private let status = NSTextField(labelWithString: "")
     private var identifiers: [NSToolbarItem.Identifier] { names.map { .init($0) } }
     private var axTimer: Timer?
@@ -111,7 +103,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     func present() {
         refresh()
-        if window?.toolbar?.selectedItemIdentifier == identifiers.last { loadAccounts() }
         window?.center()
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
@@ -194,10 +185,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
 
     @objc private func changeSection(_ item: NSToolbarItem) {
         stopRecording()
-        if let index = identifiers.firstIndex(of: item.itemIdentifier) {
-            displaySection(index)
-            if index == names.count - 1 && window?.isVisible == true { loadAccounts() }
-        }
+        if let index = identifiers.firstIndex(of: item.itemIdentifier) { displaySection(index) }
     }
 
     private func displaySection(_ index: Int) {
@@ -245,66 +233,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
     #endif
 
-    #if !STORE && !PUBLIC_RELEASE
-    private func populateAccounts(_ logins: [String]) {
-        account.removeAllItems()
-        account.addItem(withTitle: "Active GitHub CLI Account")
-        for login in logins { account.addItem(withTitle: "@" + login) }
-        if let saved = Settings.shared.updateLogin {
-            if !logins.contains(saved) { account.addItem(withTitle: "@" + saved) }
-            account.selectItem(withTitle: "@" + saved)
-        }
-    }
-
-    private func loadAccounts() {
-        let id = UUID()
-        request = id
-        result.stringValue = "Looking for signed-in accounts…"
-        testAccess.isEnabled = false
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let accounts = Result { try Release.accounts() }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.request == id else { return }
-                self.testAccess.isEnabled = true
-                switch accounts {
-                case .success(let names):
-                    self.populateAccounts(names)
-                    self.result.stringValue = names.isEmpty ? "Sign in with gh auth login, then reload." : "Choose an account with access to akhromets/pastefin."
-                case .failure(let error): self.result.stringValue = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    @objc private func refreshAccounts() { loadAccounts() }
-
-    @objc private func chooseAccount() {
-        Settings.shared.updateLogin = account.indexOfSelectedItem > 0 ? String(account.titleOfSelectedItem!.dropFirst()) : nil
-        verifyAccess()
-    }
-
-    @objc private func verifyAccess() {
-        let login = Settings.shared.updateLogin
-        let id = UUID()
-        request = id
-        testAccess.isEnabled = false
-        result.stringValue = "Checking access to private releases…"
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let access = Result { try Release.checkAccess(login: login) }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.request == id else { return }
-                self.testAccess.isEnabled = true
-                switch access {
-                case .success: self.result.stringValue = "Private releases are accessible."
-                case .failure(let error): self.result.stringValue = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    #else
-    private func loadAccounts() {}
-    #endif
     // MARK: - Actions
 
     @objc private func clearQueueShortcut() {
@@ -323,9 +251,33 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc private func togglePlain() { Settings.shared.plainByDefault = plain.state == .on }
     @objc private func toggleRestore() { Settings.shared.restoreClipboard = restore.state == .on }
     @objc private func toggleSecrets() { Settings.shared.skipSecrets = skipSecrets.state == .on }
-    @objc private func changeDiskLimit() { Settings.shared.diskLimitMB = diskLimit.selectedTag() }
-    @objc private func changeLimit() { Settings.shared.historyLimit = limit.selectedTag() }
-    @objc private func changeForget() { Settings.shared.forgetAfterDays = forget.selectedTag(); app.store.forgetOld() }
+    @objc private func changeDiskLimit() {
+        let mb = diskLimit.selectedTag()
+        applyLimit(removing: app.store.surplus(diskMB: mb).count) { Settings.shared.diskLimitMB = mb }
+    }
+    @objc private func changeLimit() {
+        let count = limit.selectedTag()
+        applyLimit(removing: app.store.surplus(count: count).count) { Settings.shared.historyLimit = count }
+    }
+    @objc private func changeForget() {
+        let days = forget.selectedTag()
+        applyLimit(removing: app.store.surplus(days: days).count) { Settings.shared.forgetAfterDays = days }
+    }
+
+    /// A lower limit works right away, once you agree to what goes. Cancel keeps the old one.
+    private func applyLimit(removing count: Int, _ change: () -> Void) {
+        if count > 0 {
+            let a = NSAlert()
+            a.messageText = count == 1 ? "Remove 1 item now?" : "Remove \(count.formatted()) items now?"
+            a.informativeText = "They are over the new limit. Pinned items are kept. This can’t be undone."
+            a.addButton(withTitle: "Remove")
+            a.addButton(withTitle: "Cancel")
+            a.buttons[0].hasDestructiveAction = true
+            guard a.runModal() == .alertFirstButtonReturn else { refresh(); return }
+        }
+        change()
+        app.store.trim()
+    }
     @objc private func toggleDoubleCopy() { Settings.shared.doubleCopyPins = doubleCopy.state == .on }
     @objc private func privacyPolicy() {
         guard let url = Bundle.main.url(forResource: "PRIVACY", withExtension: "md"),
@@ -479,7 +431,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             diskLimit.lastItem?.tag = n
         }
         diskLimit.target = self; diskLimit.action = #selector(changeDiskLimit)
-        diskLimit.toolTip = "On the next copy, remove oldest unpinned data above this limit. Pins are excluded."
+        diskLimit.toolTip = "Oldest unpinned data above this limit is removed. Pins are excluded."
         doubleCopy.target = self; doubleCopy.action = #selector(toggleDoubleCopy)
         doubleCopy.toolTip = "Copy the same thing twice in a row to keep it pinned"
         let clearBtn = NSButton(title: "Clear History…", target: self, action: #selector(clearHistory))
@@ -572,7 +524,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             base.embed(body, x: 26, y: 22)
             return base
         }
-    #if !STORE
         let general = page([
             group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
             group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop a paste queue", NSStackView(views: [clearQueueKey, queueRecorder])), hotKeyStatus]),
@@ -580,25 +531,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
                               row("Paste text without formatting", plain), row("Restore the clipboard after pasting", restore),
                               text("Leave this off to paste the same item again with ⌘V.", note: true)])
         ])
-    #else
-        let general = page([
-            group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
-            group("Keyboard Shortcuts", [row("Open history", historyRecorder), hotKeyStatus]),
-            group("Pasting", [status, row("Paste text without formatting", plain)])
-        ])
-    #endif
-        #if STORE
-        let recording = group("Recording", [row("Record", recordMode),
-            text("Only with shortcut: keep a copy with Save Clipboard to History.", note: true)])
-        saveRow = NSView()
-        #else
         saveRow = row("Copy and save", saveRecorder)
         let recordNote = NSTextField(wrappingLabelWithString: "With Only with shortcut, ⌘C stays an ordinary clipboard. Copy and save with the shortcut, or choose Save Clipboard to History in the menu. Copying the same thing twice still pins it.")
         recordNote.font = .systemFont(ofSize: 12)
         recordNote.textColor = .secondaryLabelColor
         recordNote.preferredMaxLayoutWidth = 430
         let recording = group("Recording", [row("Record", recordMode), saveRow, saveStatus, recordNote])
-        #endif
         let history = page([
             recording,
             group("Storage", [row("History size", limit), row("Remove unused items", forget), row("Disk space", diskLimit),
@@ -617,28 +555,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             text("History is encrypted on this Mac. The key is stored in Keychain.", note: true), policy
         ])
         sections = [general, history, privacy]
-    #if !STORE && !PUBLIC_RELEASE
-        populateAccounts([])
-        account.target = self
-        account.action = #selector(chooseAccount)
-        account.widthAnchor.constraint(lessThanOrEqualToConstant: 310).isActive = true
-        result.font = .systemFont(ofSize: 12)
-        result.textColor = .secondaryLabelColor
-        result.heightAnchor.constraint(equalToConstant: 52).isActive = true
-        result.stringValue = "Choose an account with access to akhromets/pastefin."
-        testAccess.title = "Test Access"
-        testAccess.bezelStyle = .rounded
-        testAccess.target = self
-        testAccess.action = #selector(verifyAccess)
-        let reload = NSButton(title: "Reload Accounts", target: self, action: #selector(refreshAccounts))
-        let updates = page([
-            group("Private GitHub Releases", [row("Update account", account),
-                text("This choice only affects Pastefin. Your terminal account stays active.", note: true),
-                result, NSStackView(views: [reload, NSView(), testAccess])]),
-            text("Missing an account? Run gh auth login in Terminal, then reload.", note: true)
-        ])
-        sections.append(updates)
-    #endif
         let toolbar = NSToolbar(identifier: "PastefinSettings")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel

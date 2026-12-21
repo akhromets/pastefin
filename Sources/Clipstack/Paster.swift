@@ -35,11 +35,7 @@ final class Paster {
         self.monitor = monitor
     }
 
-    #if !STORE
     static var isTrusted: Bool { AXIsProcessTrusted() }
-    #else
-    static var isTrusted: Bool { false }
-    #endif
     var canAutoPaste: Bool { monitor.pb == .general && Settings.shared.autoPaste && Self.isTrusted }
     /// Auto-paste needs somewhere to paste. Without a target (Pastefin itself was in front)
     /// the item just stays on the clipboard.
@@ -96,7 +92,7 @@ final class Paster {
 
     func pasteText(_ s: String, sensitive: Bool = false) {
         let previous = snapshotForRestore(sensitive: sensitive || ClipItem.sensitiveText(s))
-        writeText(s)
+        writeText(s, sensitive: sensitive)
         finishPaste(restoring: previous)
     }
 
@@ -169,7 +165,6 @@ final class Paster {
         }
     }
 
-    #if !STORE
     private static func pressCommandV(to pid: pid_t) { pressCommand(KeyNames.pasteKeyCode, to: pid) }
     /// The save shortcut: copy the selection in the front app, so it can be recorded.
     static func pressCommandC(to pid: pid_t) { pressCommand(KeyNames.copyKeyCode, to: pid) }
@@ -192,10 +187,5 @@ final class Paster {
             NSWorkspace.shared.open(url)
         }
     }
-    #else
-    private static func pressCommandV(to pid: pid_t) {}
-    static func pressCommandC(to pid: pid_t) {}
-    static func requestAccessibility() {}
-    #endif
 
 }

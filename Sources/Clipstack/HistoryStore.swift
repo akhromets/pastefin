@@ -22,7 +22,8 @@ final class HistoryStore {
     let directory: URL
     private var blobs: URL { directory.appendingPathComponent("blobs", isDirectory: true) }
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
-    private(set) var loadFailed = false
+    private(set) var loadError: Error?
+    var loadFailed: Bool { loadError != nil }
     private var saveTimer: Timer?
 
     private var cipher: HistoryCipher?
@@ -52,44 +53,42 @@ final class HistoryStore {
             try load(testCipher: testCipher)
         } catch {
             items = []
-            loadFailed = true
+            loadError = error
         }
+    }
+
+    // MARK: - Recovery
+
+    /// A new history helps when the stored one is unreadable or its key is gone.
+    /// It doesn't when the Keychain is locked or said no: that needs another try.
+    var canStartFresh: Bool {
+        switch loadError {
+        case nil, HistoryCipher.Failure.invalidKey?: return false
+        case HistoryCipher.Failure.keychain(let status)?: return status == errSecItemNotFound
+        default: return true
+        }
+    }
+
+    /// Moves an unreadable history out of the way, so the next launch starts a new one. Nothing is deleted.
+    @discardableResult
+    func setAside() throws -> URL {
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let target = directory.deletingLastPathComponent()
+            .appendingPathComponent("\(directory.lastPathComponent) unreadable \(stamp.string(from: Date()))", isDirectory: true)
+        try FileManager.default.moveItem(at: directory, to: target)
+        return target
     }
 
     // MARK: - Queries
 
-    enum Scope: Int, CaseIterable {
-        case all, pinned, text, links, images, files
-
-        var title: String {
-            switch self {
-            case .all: return "All"
-            case .pinned: return "Pinned"
-            case .text: return "Text"
-            case .links: return "Links"
-            case .images: return "Images"
-            case .files: return "Files"
-            }
-        }
-
-        func includes(_ i: ClipItem) -> Bool {
-            switch self {
-            case .all: return true
-            case .pinned: return i.pinned
-            case .text: return i.kind == .text || i.kind == .rich
-            case .links: return i.kind == .link
-            case .images: return i.kind == .image
-            case .files: return i.kind == .file
-            }
-        }
-    }
-
     /// Everything is listed by when it was copied (pins too, so ⌘1…⌘9 and ⇧⌘V V are pure recency).
-    /// The pinned scope lists pins in the order they were pinned, so their numbers stay stable.
-    func list(scope: Scope = .all, app: String? = nil, query: String = "") -> [ClipItem] {
-        let terms = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        let filtered = items.filter { scope.includes($0) && (app == nil || $0.sourceName == app) && $0.matches(terms) }
-        if scope == .pinned {
+    /// Pins alone are listed in the order they were pinned, so their numbers stay stable.
+    func list(pinnedOnly: Bool = false, query: String = "") -> [ClipItem] {
+        let terms = SearchTerm.parse(query)
+        let filtered = items.filter { (!pinnedOnly || $0.pinned) && $0.matches(terms) }
+        if pinnedOnly {
             // Dates are stored to the second, so ties are broken deterministically: order never jumps after a restart.
             return filtered.sorted { a, b in
                 if pinKey(a) != pinKey(b) { return pinKey(a) < pinKey(b) }
@@ -100,16 +99,19 @@ final class HistoryStore {
         return filtered
     }
 
-    var pins: [ClipItem] { list(scope: .pinned) }
+    /// Gets every item ready for search in short slices after launch. On a long history the first
+    /// keystroke would otherwise wait for all of them at once.
+    func prepareSearch(from start: Int = 0) {
+        let until = Date().addingTimeInterval(0.005)
+        var i = start
+        while i < items.count, Date() < until { items[i].searchable(); i += 1 }
+        guard i < items.count else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.prepareSearch(from: i) }
+    }
+
+    var pins: [ClipItem] { list(pinnedOnly: true) }
 
     private func pinKey(_ i: ClipItem) -> Date { i.pinnedAt ?? i.date }
-
-    /// Source apps present in history, most frequent first.
-    func apps() -> [String] {
-        var counts: [String: Int] = [:]
-        for i in items { if let n = i.sourceName { counts[n, default: 0] += 1 } }
-        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map(\.key)
-    }
 
     func data(_ item: ClipItem, _ rep: Representation) -> Data? {
         let url = blobs.appendingPathComponent(item.id.uuidString).appendingPathComponent(rep.file)
@@ -201,23 +203,35 @@ final class HistoryStore {
 
     /// Short memory: unpinned items you haven't copied or used for a while go away by themselves.
     @discardableResult
-    func forgetOld(after interval: TimeInterval? = nil, now: Date = Date()) -> Int {
-        let days = Settings.shared.forgetAfterDays
-        guard let span = interval ?? (days > 0 ? TimeInterval(days) * 86_400 : nil) else { return 0 }
-        let old = items.filter { !$0.pinned && max($0.date, $0.usedAt ?? .distantPast) < now.addingTimeInterval(-span) }
+    func forgetOld() -> Int { drop(expired(days: Settings.shared.forgetAfterDays)) }
+
+    private func expired(days: Int) -> [ClipItem] {
+        guard days > 0 else { return [] }
+        let edge = Date().addingTimeInterval(-TimeInterval(days) * 86_400)
+        return items.filter { !$0.pinned && max($0.date, $0.usedAt ?? .distantPast) < edge }
+    }
+
+    /// What would go with these limits (yours, unless given). Settings shows the number before applying one.
+    func surplus(count: Int? = nil, diskMB: Int? = nil, days: Int? = nil) -> [ClipItem] {
+        let old = expired(days: days ?? Settings.shared.forgetAfterDays)
+        let over = overLimit(count: count, bytes: (diskMB ?? Settings.shared.diskLimitMB) * 1024 * 1024)
+        let gone = Set((old + over).map(ObjectIdentifier.init))
+        return items.filter { gone.contains(ObjectIdentifier($0)) }
+    }
+
+    /// Applies a changed limit right away instead of waiting for the next copy.
+    @discardableResult
+    func trim() -> Int { drop(surplus()) }
+
+    private func drop(_ old: [ClipItem]) -> Int {
         guard !old.isEmpty else { return 0 }
         let before = items
-        items.removeAll { i in old.contains { $0 === i } }
+        let gone = Set(old.map(ObjectIdentifier.init))
+        items.removeAll { gone.contains(ObjectIdentifier($0)) }
         guard saveNow() else { items = before; return 0 }
         for o in old { deleteBlobs(o) }
         notify()
         return old.count
-    }
-
-    func bump(_ item: ClipItem) {
-        item.date = Date()
-        moveToFront(item)
-        changed()
     }
 
     func togglePin(_ item: ClipItem) {
@@ -269,6 +283,8 @@ final class HistoryStore {
     func updateText(_ item: ClipItem, _ s: String) -> Bool {
         guard items.contains(where: { $0 === item }) else { onWriteError?(); return false }
         let old = (item.reps, item.text, item.textLength, item.lineCount, item.hash, item.kind, item.secret)
+        let label = (item.pinned, item.pinnedAt, item.name)
+        let before = items
         guard let reps = writeBlobs(item.id, [[(NSPasteboard.PasteboardType.string.rawValue, Data(s.utf8))]]) else { return false }
         item.reps = reps
         item.setText(s)
@@ -280,12 +296,24 @@ final class HistoryStore {
         } else {
             item.kind = .text
         }
+        // Now the same as another item: keep this one, with the other's pin, name and mask.
+        // Two pins can hold the same text on purpose, under different names, so both stay.
+        let twin = items.first { $0 !== item && $0.hash == item.hash && !($0.pinned && item.pinned) }
+        if let twin {
+            if twin.pinned { item.pinned = true; item.pinnedAt = twin.pinnedAt }
+            item.name = item.name ?? twin.name
+            item.secret = item.secret ?? twin.secret
+            items.removeAll { $0 === twin }
+        }
         guard saveNow() else {
             (item.reps, item.text, item.textLength, item.lineCount, item.hash, item.kind, item.secret) = old
+            (item.pinned, item.pinnedAt, item.name) = label
+            items = before
             discard(item.id, reps)
             return false
         }
         discard(item.id, old.0)
+        if let twin { deleteBlobs(twin) }
         notify()
         return true
     }
@@ -363,7 +391,8 @@ final class HistoryStore {
         items.insert(item, at: 0)
     }
 
-    func overLimit(bytes: Int) -> [ClipItem] {
+    func overLimit(count limit: Int? = nil, bytes: Int) -> [ClipItem] {
+        let limit = limit ?? self.limit
         var count = 0, size = 0
         return items.filter { item in
             guard !item.pinned else { return false }

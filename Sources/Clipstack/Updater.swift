@@ -23,27 +23,20 @@ enum Release {
         init(_ message: String) { errorDescription = message }
     }
 
-    #if !STORE
-    private static func run(_ path: String, _ args: [String], environment: [String: String] = ProcessInfo.processInfo.environment, failure: String) throws -> Data {
+    private static func run(_ path: String, _ args: [String], failure: String) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
-        process.environment = environment.merging(
-            ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"]) { _, new in new }
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        let out = Pipe()
-        process.standardOutput = out
+        process.standardOutput = FileHandle.nullDevice
         try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure(failure) }
-        return data
     }
 
-    #if PUBLIC_RELEASE
     // Only called from a worker queue or the command-line check. Do not use
-    // shared cookies, credential storage, GitHub CLI or the user's login.
+    // shared cookies or credential storage.
     private final class Response: @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
         var result: Result<Data, Error> = .failure(Failure("GitHub did not respond."))
@@ -90,65 +83,6 @@ enum Release {
         }
         return try verify(folder.appendingPathComponent(name), version: version, into: folder)
     }
-    #else
-    private static func cliPath() throws -> String {
-        guard let path = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: FileManager.default.isExecutableFile) else {
-            throw Failure("Install GitHub CLI with Homebrew and run gh auth login.")
-        }
-        return path
-    }
-
-    private static var storedAccountsEnvironment: [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        // Inherited credentials can override the explicitly selected GitHub login.
-        for name in ["GH_TOKEN", "GITHUB_TOKEN", "GH_DEBUG", "DEBUG"] { env.removeValue(forKey: name) }
-        return env
-    }
-
-    static func accounts() throws -> [String] {
-        let data = try run(cliPath(), ["auth", "status", "--hostname", "github.com", "--json", "hosts",
-                                      "--jq", #".hosts["github.com"][] | .login"#],
-                           environment: storedAccountsEnvironment,
-                           failure: "Update GitHub CLI and sign in with gh auth login.")
-        return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
-    }
-
-    // Scope the selected login to a single gh process. Never switch the user's active account.
-    private static func gh(_ args: [String], login: String?) throws -> Data {
-        let path = try cliPath()
-        var env = ProcessInfo.processInfo.environment
-        if let login {
-            env = storedAccountsEnvironment
-            let message = "Sign in as @\(login) using gh auth login, or choose another account in Settings → Updates."
-            let data = try run(path, ["auth", "token", "--hostname", "github.com", "--user", login],
-                               environment: env, failure: message)
-            let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else { throw Failure(message) }
-            env["GH_TOKEN"] = token
-        }
-        let account = login.map { "@"+$0 } ?? "the active GitHub CLI account"
-        return try run(path, ["release"] + args + ["--repo", "github.com/" + repository], environment: env,
-                       failure: "Couldn’t access \(repository) using \(account). Check your connection and Settings → Updates.")
-    }
-
-    static func checkAccess(login: String?) throws {
-        _ = try gh(["list", "--limit", "1", "--json", "tagName"], login: login)
-    }
-
-    static func latest() throws -> String? {
-        struct Entry: Decodable { let tagName: String }
-        let data = try gh(["list", "--exclude-drafts", "--exclude-pre-releases", "--limit", "100", "--json", "tagName"], login: Settings.shared.updateLogin)
-        return try JSONDecoder().decode([Entry].self, from: data).map(\.tagName)
-            .filter { newer($0, than: current) }.max { newer($1, than: String($0.dropFirst())) }
-    }
-
-    static func download(_ version: String, into folder: URL) throws -> URL {
-        let name = "Pastefin-\(version).zip"
-        _ = try gh(["download", "v" + version, "--dir", folder.path, "--pattern", name, "--pattern", name + ".sig"], login: Settings.shared.updateLogin)
-        return try verify(folder.appendingPathComponent(name), version: version, into: folder)
-    }
-
-    #endif
 
     static func verify(_ archive: URL, version: String, into folder: URL) throws -> URL {
         let key = try Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded: publicKey) ?? Data())
@@ -156,10 +90,10 @@ enum Release {
         guard key.isValidSignature(signature, for: try Data(contentsOf: archive)) else {
             throw Failure("The release signature does not match this installation.")
         }
-        _ = try run("/usr/bin/ditto", ["-x", "-k", archive.path, folder.path], failure: "Could not unpack the update.")
+        try run("/usr/bin/ditto", ["-x", "-k", archive.path, folder.path], failure: "Could not unpack the update.")
         let candidate = folder.appendingPathComponent("Pastefin.app")
-        _ = try run("/usr/bin/codesign", ["--verify", "--strict", "--deep", candidate.path],
-                    failure: "Invalid app signature.")
+        try run("/usr/bin/codesign", ["--verify", "--strict", "--deep", candidate.path],
+                failure: "Invalid app signature.")
         guard let bundle = Bundle(url: candidate), bundle.bundleIdentifier == "dev.local.clipstack",
               bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version,
               bundle.object(forInfoDictionaryKey: "ClipstackUpdateKey") as? String == publicKey else {
@@ -168,7 +102,6 @@ enum Release {
         return candidate
     }
 
-    #endif
     static func swap(_ a: URL, _ b: URL) throws {
         guard renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0 else {
             throw Failure("Could not exchange the apps. Check write access to your Applications folder.")
@@ -176,14 +109,16 @@ enum Release {
     }
 }
 
-#if STORE
-final class Updater {
-    var onChange: () -> Void = {}
-    let available: String? = nil
-    func start() {}
-    func addItems(to menu: NSMenu) {}
+enum Relaunch {
+    /// Opens the app again as soon as this process has quit.
+    static func afterQuit(_ app: URL = Bundle.main.bundleURL) throws {
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = ["-c", #"while kill -0 "$1" 2>/dev/null; do sleep .2; done; exec /usr/bin/open "$2""#, "restart", String(getpid()), app.path]
+        try launcher.run()
+    }
 }
-#else
+
 final class Updater: NSObject {
     var onChange: () -> Void = {}
     private var busy: String? { didSet { onChange() } }
@@ -282,10 +217,7 @@ final class Updater: NSObject {
                 do {
                     let candidate = try result.get()
                     try Release.swap(candidate, app)
-                    let launcher = Process()
-                    launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    launcher.arguments = ["-c", #"while kill -0 "$1" 2>/dev/null; do sleep .2; done; exec /usr/bin/open "$2""#, "restart", String(getpid()), app.path]
-                    do { try launcher.run() }
+                    do { try Relaunch.afterQuit(app) }
                     catch { try Release.swap(candidate, app); throw error }
                     // The deferred cleanup never runs once the app quits: remove the old copy now.
                     try? FileManager.default.removeItem(at: folder)
@@ -299,4 +231,3 @@ final class Updater: NSObject {
         }
     }
 }
-#endif

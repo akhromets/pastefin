@@ -69,7 +69,7 @@ Quit Pastefin and use `brew upgrade akhromets/tap/pastefin` to update this insta
 
 ### From source
 
-Install the Xcode Command Line Tools with Swift 5.9 or later. For a local build with public updates, run
+Install the Xcode Command Line Tools with Swift 5.9 or later, then run
 
 ```sh
 ./build.sh --public
@@ -90,7 +90,7 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 
 | | |
 | :--- | :--- |
-| **Find a copy** | Open history and type `@chrome invoice`. Search includes text recognized in screenshots, in English and Russian. |
+| **Find a copy** | Open history and type `@chrome invoice`. Search includes text recognized in screenshots. |
 | **Keep a snippet** | Press <kbd>⌘C</kbd> twice quickly to pin it. Give it a searchable name with <kbd>⌘R</kbd> in history. |
 | **Use a recent copy** | Hold ⌘ to see numbers. Press ⌘1 through ⌘9 to use a result directly. |
 | **Inspect a clip** | Space opens a preview. Use ⇧Space while searching. Right-click or press ⌘T for actions. |
@@ -108,39 +108,37 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 - When Pastefin pastes a secret, it marks it concealed and current-host-only, so other clipboard managers and Universal Clipboard skip it.
 - **Settings → Privacy → Ignored Apps** uses the foreground app at capture time, so a fast app switch can affect attribution.
 - The defaults keep up to 300 unpinned entries and expire them after seven days without use. Optionally set a storage limit for unpinned clipboard data in **Settings → History**. Pins survive **Clear History**. Delete them individually.
-- Clipboard contents stay on your Mac. Direct builds contact GitHub for updates. Daily checks are off by default.
+- Clipboard contents stay on your Mac. Pastefin contacts GitHub only for updates. Daily checks are off by default.
 
 ## Updates
 
 Choose **Check for Updates…** in the menu bar, or enable **Check Daily for Updates**. A newer stable GitHub release appears as **Update to v…**. Choose **Install and Restart** to download and verify it. For a Homebrew install, Pastefin tells you to run `brew upgrade akhromets/tap/pastefin` instead.
 
-**Public channel** — run `./build.sh --public` to build `build/public/Pastefin.app` without GitHub CLI or signing secrets. It reads public GitHub releases and verifies update archives with the project’s pinned public key. The local build is ad hoc signed.
-
-**Mac App Store preview** — run `./build.sh --store` for a sandboxed build with manual ⌘V and no external updater. See [tested workflows](docs/SANDBOX.md).
+Every build reads public GitHub releases and verifies the update with the project’s pinned public key.
 
 [How to prepare a signed release →](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
 
 <details>
 <summary><strong>Build, test and troubleshoot</strong></summary>
 
-Run `./build.sh` to create `build/Pastefin.app` without installing it. For a debug build, run
+Run `./build.sh` to create `build/Pastefin.app` without installing it. It is signed with a local certificate made on first use, so Accessibility survives rebuilds. For a debug build, run
 
 ```sh
 swift build
 .build/debug/Pastefin --selftest
 ```
 
-Tests use a private pasteboard, temporary history and an in-memory key. Set `CLIPSTACK_DATA_DIR` to isolate history in debug builds. A normal app launch monitors the system clipboard after consent.
+Tests use a private pasteboard, temporary history, default settings and an in-memory key. `./tools/test-ui.sh` draws the windows with sample data and clicks through them. Set `CLIPSTACK_DATA_DIR` to isolate history in debug builds. A normal app launch monitors the system clipboard after consent.
 
 Keep the **Clipstack History** Keychain item and the **entire** data folder together. History cannot be decrypted without the key.
 
-If the key or index is unavailable, recording stops. Unlock your login keychain and check disk space. Run `~/Applications/Pastefin.app/Contents/MacOS/Pastefin --verify-history` to check the default store without printing clipboard content.
+If the key or index is unavailable, recording stops and Pastefin asks what to do. Unlock your login keychain, check disk space and choose **Try Again**. **Start Fresh** moves the unreadable history to a separate folder next to the original and begins a new one. Run `~/Applications/Pastefin.app/Contents/MacOS/Pastefin --verify-history` to check the default store without printing clipboard content.
 
 </details>
 
 <details>
 <summary><strong>Uninstall</strong></summary>
 
-Disable **Open at login** and quit from the menu bar. For Homebrew, run `brew uninstall pastefin`. For a manual install, move Pastefin.app from your Applications folder to the Trash. To erase saved history too, remove `~/Library/Application Support/Clipstack`. To reset preferences, run `defaults delete dev.local.clipstack`.
+Disable **Open at login** and quit from the menu bar. For Homebrew, run `brew uninstall pastefin`. For a manual install, move Pastefin.app from your Applications folder to the Trash. To erase saved history too, remove `~/Library/Application Support/Clipstack` and its key: `security delete-generic-password -s dev.local.clipstack.history`. To reset preferences, run `defaults delete dev.local.clipstack`.
 
 </details>

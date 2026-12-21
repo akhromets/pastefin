@@ -31,13 +31,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum HK: UInt32 { case history = 1, queue = 2, save = 3 }
     /// A save shortcut press is waiting for the front app to copy.
     private var pendingSave = false
+    /// Say it once per launch; the menu bar keeps showing it.
+    private var toldAccessDenied = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if store.loadFailed {
-            let a = NSAlert()
-            a.messageText = "Pastefin couldn’t open your history"
-            a.informativeText = "Recording has stopped to protect your data. Unlock your login keychain and check storage permissions and free space. Keep the original Clipstack History key and data folder.\n\n" + store.directory.path
-            a.runModal()
+            offerRecovery()
             NSApp.terminate(nil)
             return
         }
@@ -57,12 +56,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         monitor.onSkippedSecret = { [weak self] in
             let queued = self?.queue.isActive == true
+            self?.pendingSave = false
             if queued { self?.queue.stop() }
             HUD.show("Skipped a possible secret", detail: queued ? "Queue cancelled · ⌘V pastes the current copy" : "Still available with ⌘V")
+        }
+        monitor.onSkippedSave = { [weak self] in
+            self?.pendingSave = false
+            HUD.show("Not saved", detail: "Private copies and ignored apps stay out of history")
+        }
+        monitor.onAutoResume = { [weak self] in
+            HUD.show("Recording resumed")
+            self?.updateStatusIcon()
+        }
+        monitor.onAccessDenied = { [weak self] in
+            guard let self else { return }
+            self.pendingSave = false
+            self.updateStatusIcon()
+            guard !self.toldAccessDenied else { return }
+            self.toldAccessDenied = true
+            HUD.show("macOS blocked the clipboard", detail: "Choose Allow Clipboard Access in the Pastefin menu", duration: 4)
         }
         monitor.recordsEverything = { [weak self] in self?.queue.isActive == true }
         monitor.onCapture = { [weak self] item, twice in
             guard let self else { return }
+            // First, because a second ⌘C can be the only one that gets recorded.
+            OCR.process(item, store: self.store)
             if self.pendingSave && !twice {
                 self.pendingSave = false
                 HUD.show("Saved", detail: item.safeTitle, duration: 1.2)
@@ -73,7 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return   // the second ⌘C is not a new copy for the queue
             }
             self.queue.captured(item)
-            OCR.process(item, store: self.store)
         }
         // Short memory: forget old unpinned items now and then.
         store.forgetOld()
@@ -132,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         updater.start()
         monitor.start()
+        store.prepareSearch()
         registerHotKeys()
         DispatchQueue.main.async {
             if Settings.shared.recordingConsent == nil { self.onboard() }
@@ -191,6 +209,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     #endif
 
+    /// Opening the app again from Finder or Spotlight shows history. The menu bar icon can be
+    /// hidden behind the notch, and then this is the only way in without the shortcut.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard NSApp.modalWindow == nil else { return false }
+        if monitor.consentGranted { openPanel() } else { onboard() }
+        return false
+    }
+
+    /// History can't be read. Recording stays off, and nothing is deleted whatever you choose.
+    private func offerRecovery() {
+        let a = NSAlert()
+        a.messageText = "Pastefin couldn’t open your history"
+        var text = "Recording has stopped to protect your data. Unlock your login keychain, check free space and try again."
+        if store.canStartFresh {
+            text += "\n\nStart Fresh moves the unreadable history to a separate folder and begins a new one."
+        }
+        a.informativeText = text + "\n\n" + store.directory.path
+        a.addButton(withTitle: "Try Again")
+        a.addButton(withTitle: "Quit").keyEquivalent = "\u{1b}"
+        a.addButton(withTitle: "Show Data Folder")
+        if store.canStartFresh { a.addButton(withTitle: "Start Fresh") }
+        NSApp.activate()
+        let choice = a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        do {
+            switch choice {
+            case 0: try Relaunch.afterQuit()
+            case 2: NSWorkspace.shared.activateFileViewerSelecting([store.directory])
+            case 3:
+                try store.setAside()
+                try Relaunch.afterQuit()
+            default: break
+            }
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) { store.purgeUndo(); store.saveNow() }
 
     func registerHotKeys() {
@@ -198,7 +253,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.monitor.tick()
             self?.panel.hotKeyPressed()
         }
-    #if !STORE
         if let spec = Settings.shared.queueHotKey {
             hotKeyOK.queue = HotKeys.shared.register(id: HK.queue.rawValue, spec) { [weak self] in
                 self?.queue.toggle()
@@ -207,7 +261,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             HotKeys.shared.unregister(id: HK.queue.rawValue)
             hotKeyOK.queue = true
         }
-    #endif
         if Settings.shared.recordOnlyWithShortcut {
             hotKeyOK.save = HotKeys.shared.register(id: HK.save.rawValue, Settings.shared.saveHotKey) { [weak self] in
                 self?.copyAndSave()
@@ -226,20 +279,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
         let symbol: String
-        if monitor.isPaused { symbol = "pause.circle" }
+        let blocked = monitor.consentGranted && ClipboardAccess.current == .denied
+        if blocked { symbol = "exclamationmark.triangle" }
+        else if monitor.isPaused { symbol = "pause.circle" }
         else if queue.isActive { symbol = "list.number" }
         else if updater.available != nil { symbol = "arrow.down.circle" }
         else { symbol = "list.clipboard" }
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Pastefin")
         button.imagePosition = .imageLeading
         button.title = queue.isActive ? " " + queue.statusText : ""
-        button.toolTip = monitor.isPaused ? "Pastefin: recording paused" : "Pastefin: recording clipboard history"
+        button.toolTip = blocked ? "Pastefin: macOS blocks clipboard access" : monitor.isPaused ? "Pastefin: recording paused" : "Pastefin: recording clipboard history"
         button.setAccessibilityLabel(button.toolTip)
     }
 
     /// The menu-bar menu stays short: history lives in its own window, everything else in Settings.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        updateStatusIcon()
         let hk = Settings.shared.historyHotKey
 
         let open = item("Open History", #selector(openPanel))
@@ -262,12 +318,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             menu.addItem(item("Cancel Queue (\(queue.remaining) left)", #selector(toggleQueue)))
         }
-    #if !STORE
         if !Paster.isTrusted && Settings.shared.autoPaste {
             menu.addItem(item("Enable Auto-Paste…", #selector(enableAccess)))
         }
-
-    #endif
+        if monitor.consentGranted && ClipboardAccess.current != .allowed {
+            menu.addItem(item("Allow Clipboard Access…", #selector(openClipboardAccess)))
+        }
         menu.addItem(.separator())
         if !monitor.consentGranted {
             menu.addItem(item("Start Clipboard History…", #selector(onboard)))
@@ -337,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mi.target = self
         let icons: [Selector: String] = [
             #selector(openPanel): "clipboard", #selector(toggleShelf): "rectangle.on.rectangle",
-            #selector(enableAccess): "accessibility", #selector(openSettings): "gearshape",
+            #selector(enableAccess): "accessibility", #selector(openClipboardAccess): "hand.raised", #selector(openSettings): "gearshape",
             #selector(resumeRecording): "play.circle", #selector(skipNext): "forward.end",
             #selector(rewindQueue): "backward.end", #selector(toggleQueue): "stop.circle",
             #selector(quit): "power", #selector(saveClipboard): "square.and.arrow.down"
@@ -361,23 +417,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openPanel() { DispatchQueue.main.async { self.panel.show() } }
     @objc private func toggleQueue() { queue.toggle() }
     @objc private func enableAccess() { Paster.requestAccessibility() }
+    @objc private func openClipboardAccess() { ClipboardAccess.openSettings() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func pauseRecording(_ sender: NSMenuItem) {
         monitor.pause(for: sender.tag == 0 ? nil : TimeInterval(sender.tag))
         HUD.show("Recording paused", detail: sender.tag == 0 ? "Resume from the Pastefin menu" : sender.title.lowercased())
         updateStatusIcon()
-        if sender.tag > 0 {
-            let until = monitor.pausedUntil
-            DispatchQueue.main.asyncAfter(deadline: .now() + TimeInterval(sender.tag) + 0.3) { [weak self] in
-                guard let self else { return }
-                if self.monitor.pausedUntil == until, until != nil {   // not changed by the user meanwhile
-                    self.monitor.resume()
-                    HUD.show("Recording resumed")
-                }
-                self.updateStatusIcon()
-            }
-        }
     }
 
     @objc private func resumeRecording() {

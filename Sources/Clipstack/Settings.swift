@@ -36,13 +36,27 @@ struct HotKeySpec: Codable, Equatable {
 }
 
 final class Settings {
-    static let shared = Settings()
-    private let d = UserDefaults.standard
+    static let shared = Settings(inMemory: isTestRun)
 
-    /// Only the login is persisted. GitHub CLI manages the credentials.
-    var updateLogin: String? {
-        get { d.string(forKey: "updateGitHubLogin") }
-        set { d.set(newValue, forKey: "updateGitHubLogin") }
+    /// Self-tests and UI snapshots keep preferences in memory. They start from the defaults
+    /// and never change yours, even when run from the installed app.
+    static var isTestRun: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CLIPSTACK_SNAPSHOT"] != nil { return true }
+        #endif
+        return CommandLine.arguments.contains("--selftest")
+    }
+
+    private let inMemory: Bool
+    private var memory: [String: Any] = [:]
+
+    init(inMemory: Bool) { self.inMemory = inMemory }
+
+    private func value(_ key: String) -> Any? {
+        inMemory ? memory[key] : UserDefaults.standard.object(forKey: key)
+    }
+    private func set(_ new: Any?, _ key: String) {
+        if inMemory { memory[key] = new } else { UserDefaults.standard.set(new, forKey: key) }
     }
 
     static let defaultIgnored = [
@@ -59,61 +73,62 @@ final class Settings {
 
     /// Unpinned items are forgotten this many days after they were last copied or used. 0 = never.
     var forgetAfterDays: Int {
-        get { d.object(forKey: "forgetAfterDays") as? Int ?? 7 }
-        set { d.set(newValue, forKey: "forgetAfterDays") }
+        get { value("forgetAfterDays") as? Int ?? 7 }
+        set { set(newValue, "forgetAfterDays") }
     }
 
-    /// ⌘C twice in a row pins what you copied.
     /// Off: every copy goes into history. On: only copies made with the save shortcut
     /// (or Save Clipboard in the menu) do; ⌘C stays an ordinary clipboard.
     var recordOnlyWithShortcut: Bool {
-        get { d.bool(forKey: "recordOnlyWithShortcut") }
-        set { d.set(newValue, forKey: "recordOnlyWithShortcut") }
+        get { value("recordOnlyWithShortcut") as? Bool ?? false }
+        set { set(newValue, "recordOnlyWithShortcut") }
     }
     var saveHotKey: HotKeySpec {
         get { load("saveHotKey") ?? HotKeySpec(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | shiftKey)) }
         set { save(newValue, "saveHotKey") }
     }
 
+    /// ⌘C twice in a row pins what you copied.
     var doubleCopyPins: Bool {
-        get { d.object(forKey: "doubleCopyPins") as? Bool ?? true }
-        set { d.set(newValue, forKey: "doubleCopyPins") }
+        get { value("doubleCopyPins") as? Bool ?? true }
+        set { set(newValue, "doubleCopyPins") }
     }
 
     var skipSecrets: Bool {
-        get { d.bool(forKey: "skipSecrets") }
-        set { d.set(newValue, forKey: "skipSecrets") }
+        get { value("skipSecrets") as? Bool ?? false }
+        set { set(newValue, "skipSecrets") }
     }
 
+    /// Unpinned clipboard data kept on disk. 0 = unlimited.
     var diskLimitMB: Int {
-        get { d.integer(forKey: "diskLimitMB") }
-        set { d.set(newValue, forKey: "diskLimitMB") }
+        get { value("diskLimitMB") as? Int ?? 0 }
+        set { set(newValue, "diskLimitMB") }
     }
 
     var historyLimit: Int {
-        get { d.object(forKey: "historyLimit") as? Int ?? 300 }
-        set { d.set(newValue, forKey: "historyLimit") }
+        get { value("historyLimit") as? Int ?? 300 }
+        set { set(newValue, "historyLimit") }
     }
     var autoPaste: Bool {
-        get { d.object(forKey: "autoPaste") as? Bool ?? true }
-        set { d.set(newValue, forKey: "autoPaste") }
+        get { value("autoPaste") as? Bool ?? true }
+        set { set(newValue, "autoPaste") }
     }
     var plainByDefault: Bool {
-        get { d.object(forKey: "plainByDefault") as? Bool ?? true }
-        set { d.set(newValue, forKey: "plainByDefault") }
+        get { value("plainByDefault") as? Bool ?? true }
+        set { set(newValue, "plainByDefault") }
     }
     /// After pasting from history, put back what was on the clipboard before.
     var restoreClipboard: Bool {
-        get { d.bool(forKey: "restoreClipboard") }
-        set { d.set(newValue, forKey: "restoreClipboard") }
+        get { value("restoreClipboard") as? Bool ?? false }
+        set { set(newValue, "restoreClipboard") }
     }
     var ignoredBundleIDs: [String] {
-        get { d.stringArray(forKey: "ignoredBundleIDs") ?? Self.defaultIgnored }
-        set { d.set(newValue, forKey: "ignoredBundleIDs") }
+        get { value("ignoredBundleIDs") as? [String] ?? Self.defaultIgnored }
+        set { set(newValue, "ignoredBundleIDs") }
     }
     var recordingConsent: Bool? {
-        get { d.object(forKey: "recordingConsentV2") as? Bool }
-        set { d.set(newValue, forKey: "recordingConsentV2") }
+        get { value("recordingConsentV2") as? Bool }
+        set { set(newValue, "recordingConsentV2") }
     }
     var historyHotKey: HotKeySpec {
         get { load("historyHotKey") ?? HotKeySpec(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey)) }
@@ -123,15 +138,15 @@ final class Settings {
     /// shouldn't take a common key combination nobody asked for.
     var queueHotKey: HotKeySpec? {
         get { load("queueHotKey") }
-        set { if let newValue { save(newValue, "queueHotKey") } else { d.removeObject(forKey: "queueHotKey") } }
+        set { save(newValue, "queueHotKey") }
     }
 
     private func load(_ key: String) -> HotKeySpec? {
-        guard let data = d.data(forKey: key) else { return nil }
+        guard let data = value(key) as? Data else { return nil }
         return try? JSONDecoder().decode(HotKeySpec.self, from: data)
     }
-    private func save(_ v: HotKeySpec, _ key: String) {
-        d.set(try? JSONEncoder().encode(v), forKey: key)
+    private func save(_ v: HotKeySpec?, _ key: String) {
+        set(v.flatMap { try? JSONEncoder().encode($0) }, key)
     }
 }
 

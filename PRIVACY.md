@@ -14,8 +14,8 @@ The default limits are 300 unpinned items and seven days of inactivity. Pins rem
 
 Permissions and connections
 
-In direct builds, optional Accessibility access allows automatic paste and handling Command-V during a sequence. The Store preview uses manual paste. Open at login is optional.
+Optional Accessibility access allows automatic paste and handling Command-V during a sequence. Open at login is optional.
 
-Direct builds contact GitHub when you check for updates, download a release or enable daily checks. GitHub receives ordinary connection data including your IP address. Public builds use no GitHub login. Private builds use the local GitHub CLI and may save the selected login name in preferences. Store builds have no GitHub updater.
+Pastefin contacts GitHub when you check for updates, download a release or enable daily checks. GitHub receives ordinary connection data including your IP address. No GitHub login is used.
 
 For privacy questions contact the maintainer at github.com/akhromets/pastefin. Never include clipboard contents, history files or keys in a report.

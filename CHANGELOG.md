@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Paste Together** keeps the concealed mark when one of the clips was masked by hand. Before, only passwords Pastefin recognized itself were marked.
+- With **Only with shortcut**, an ordinary copy of a password no longer shows a message, a refused save no longer carries over to the next copy, and an image copied twice is searchable right away.
+- Search stays fast on long histories.
+- Dragging a card with several files carries all of them.
+- Opening Pastefin again from Finder or Spotlight shows history, even when the menu bar icon is hidden. ⌘, in history opens Settings.
+- If history can't be opened, Pastefin offers to try again, show the folder or start fresh. The old files are kept.
+- Lowering a storage limit works right away and says how many items it removes.
+- Text recognition uses your Mac's languages and detects others.
+- If macOS refuses clipboard access, the menu bar says so and links to the setting.
+- Editing a clip into a copy of another one merges them. A timed pause says when recording resumes.
+- `--selftest` uses default settings in memory and no longer touches yours.
+- Removed the private GitHub CLI update channel and the Mac App Store preview. Every build updates from public releases.
+
 ## 2.2.0
 
 - **Record only what you choose:** Settings → History → Record → Only with shortcut. ⌘C stays an ordinary clipboard; ⇧⌘C (changeable) copies and saves, and **Save Clipboard to History** in the menu keeps the current clipboard. Copying twice still pins.

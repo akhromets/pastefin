@@ -1,9 +1,6 @@
 import AppKit
 import ServiceManagement
 
-#if SANDBOX_PROBE
-if CommandLine.arguments.contains("--sandbox-probe") { SandboxProbe.run() }
-#endif
 
 if CommandLine.arguments.contains("--paste-status") {
     print("Auto-paste:", Settings.shared.autoPaste && Paster.isTrusted ? "enabled" : "manual")
@@ -19,7 +16,6 @@ if CommandLine.arguments.contains("--verify-history") {
     } catch { print("History verification failed"); exit(1) }
 }
 
-#if !STORE
 if CommandLine.arguments.contains("--check-updates") {
     do { print(try Release.latest() ?? "No newer release"); exit(0) }
     catch { print(error.localizedDescription); exit(1) }
@@ -36,7 +32,6 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--verify-updat
     exit(0)
 }
 
-#endif
 if CommandLine.arguments.contains("--selftest") {
     exit(SelfTest.run() ? 0 : 1)
 }

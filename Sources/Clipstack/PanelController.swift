@@ -119,10 +119,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         more.isBordered = false
         more.toolTip = "Actions for selection (⌘T)"
         setup(batch, "", #selector(batchAction))
-        #if !STORE
         setup(series, "Paste in Order", #selector(seriesAction))
         series.toolTip = "Paste the selected clips one by one, in the order you picked them (⇧↩)"
-        #endif
         setup(done, "Done", #selector(finish))
         setup(undo, "Undo Delete", #selector(undoDelete))
         undo.isHidden = true
@@ -178,7 +176,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         let query = renaming == nil ? search.stringValue : savedQuery
         pinnedItems = store.pins
         if pinnedItems.isEmpty { pinnedOnly = false }
-        rows = store.list(scope: pinnedOnly ? .pinned : .all, query: query)
+        rows = store.list(pinnedOnly: pinnedOnly, query: query)
         index = keep ? rows.firstIndex(where: { $0 === old }) ?? min(index, max(0, rows.count - 1)) : 0
         if !keep { picks = [] }
         picks.removeAll { pick in !rows.contains { $0 === pick } }
@@ -212,11 +210,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         batch.isHidden = editing || previewing || picks.count < 2
         batch.title = picks.allSatisfy(\.isTextual) ? "\(verb) Together" : "Keep on Screen"
         batch.frame = NSRect(x: width - 282, y: top, width: 150, height: 32)
-        #if STORE
-        series.isHidden = true
-        #else
         series.isHidden = batch.isHidden
-        #endif
         series.frame = NSRect(x: width - 422, y: top, width: 136, height: 32)
         let end = done.isHidden ? width - 54 : batch.isHidden ? width - 132 : series.isHidden ? width - 284 : width - 424
         pins.isHidden = pinnedItems.isEmpty || editing
@@ -307,8 +301,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                 tile.toolTip = "⌘-click to select multiple clips"
                 tile.setAccessibilityHelp(verb + ". " + (tile.toolTip ?? ""))
                 tile.dragWriter = { [weak self] in
-                    guard let self, self.rows.indices.contains(i), self.rows[i] === item else { return nil }
-                    return Self.dragItem(item, store: self.store)
+                    guard let self, self.rows.indices.contains(i), self.rows[i] === item else { return [] }
+                    return Self.dragItems(item, store: self.store)
                 }
                 tile.actions = { [weak self] in self?.contextMenu(for: item) }
                 canvas.addSubview(tile)
@@ -338,7 +332,18 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         return nil
     }
-    static func dragItem(_ it: ClipItem, store: HistoryStore) -> NSPasteboardItem {
+    /// What a dragged card carries: one item, or one for every file.
+    static func dragItems(_ it: ClipItem, store: HistoryStore) -> [NSPasteboardItem] {
+        if it.kind == .file {
+            let type = NSPasteboard.PasteboardType.fileURL
+            var urls = it.reps.filter { $0.type == type.rawValue }.compactMap { store.data(it, $0) }.map { String(decoding: $0, as: UTF8.self) }
+            if urls.isEmpty { urls = it.text.split(separator: "\n").map { URL(fileURLWithPath: String($0)).absoluteString } }
+            return urls.map { url in
+                let file = NSPasteboardItem()
+                file.setString(url, forType: type)
+                return file
+            }
+        }
         let pbi = NSPasteboardItem()
         switch it.kind {
         case .image:
@@ -346,14 +351,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
                 pbi.setData(tiff, forType: .tiff)
                 if let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) { pbi.setData(png, forType: .png) }
             }
-        case .file:
-            if let first = it.text.split(separator: "\n").first {
-                pbi.setString(URL(fileURLWithPath: String(first)).absoluteString, forType: .fileURL)
-            }
         default:
             pbi.setString(store.fullText(it), forType: .string)
         }
-        return pbi
+        return [pbi]
     }
     private func appIcon(_ bid: String) -> NSImage? {
         if let c = iconCache[bid] { return c }
@@ -568,7 +569,6 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if let item = current { store.movePin(item, by: sender.tag) }
     }
 
-    #if !STORE
     @objc private func seriesAction() {
         let items = selectedItems
         guard items.count > 1 else { return }
@@ -600,7 +600,6 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         close()
         queue.begin(with: clips, pasteFirst: paster.canAutoPaste)
     }
-    #endif
 
     private func contextMenu(for item: ClipItem) -> NSMenu? {
         guard renaming == nil, let i = rows.firstIndex(where: { $0 === item }) else { return nil }
@@ -645,7 +644,6 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         }
         menu.addItem(.separator())
         _ = add("Keep on Screen", #selector(floatSelection), "d")
-        #if !STORE
         if count > 1 { _ = add("Paste in Order", #selector(seriesAction), "\r", .shift) }
         else if store.trail.last(2, in: store.items) != nil {
             let recent = NSMenu()
@@ -655,15 +653,22 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             }
             menu.addItem(withTitle: "Paste in Order", action: nil, keyEquivalent: "").submenu = recent
         }
-        #endif
         menu.addItem(.separator())
         _ = add("Delete", #selector(deleteAction), String(UnicodeScalar(NSBackspaceCharacter)!))
         return menu
     }
 
     @objc private func moreAction() {
-        guard let item = current else { return }
-        contextMenu(for: item)?.popUp(positioning: nil, at: .zero, in: more)
+        guard let item = current, let menu = contextMenu(for: item) else { return }
+        menu.addItem(.separator())
+        let settings = menu.addItem(withTitle: "Settings…", action: #selector(settingsAction), keyEquivalent: ",")
+        settings.target = self
+        menu.popUp(positioning: nil, at: .zero, in: more)
+    }
+
+    @objc private func settingsAction() {
+        close()
+        (NSApp.delegate as? AppDelegate)?.openSettings()
     }
 
     private func handleKey(_ e: NSEvent) -> Bool {
@@ -711,9 +716,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
             return false
         }
         if enter {
-            #if !STORE
             if shift && picks.count > 1 { seriesAction(); return true }
-            #endif
             if picks.count > 1 { batchAction() }
             else { use(selectedItems, alternate: option) }
             return true
@@ -743,6 +746,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         case kVK_ANSI_E: editAction()
         case kVK_ANSI_I: revealAction()
         case kVK_ANSI_T: moreAction()
+        case kVK_ANSI_Comma: settingsAction()
         // In the search field ⌘⌫ deletes the typed text; only with nothing left of the caret does it delete clips.
         case kVK_Delete where field.map { $0.selectedRange() == NSRange(location: 0, length: 0) } ?? true: deleteAction()
         case kVK_ANSI_C where (field?.selectedRange().length ?? 0) == 0: copyAction()
@@ -801,9 +805,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         precondition(!batch.isHidden)
         key(kVK_Space)
         precondition(!previewing && !batch.isHidden)
-        #if !STORE
         precondition(!series.isHidden && series.frame.maxX <= batch.frame.minX, "Paste in Order sits next to Together")
-        #endif
         shot("-multiple")
         let combined = rows[1].text + "\n" + rows[0].text
         batch.performClick(nil)

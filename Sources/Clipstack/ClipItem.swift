@@ -17,29 +17,32 @@ final class ClipItem: Codable {
     let id: UUID
     var date: Date
     var pinned: Bool
-    var kind: ClipKind { didSet { detected = nil } }
+    var kind: ClipKind { didSet { detected = nil; folded = nil } }
     /// Plain text (truncated) used for search, list and preview. For files: file paths; for images: a description.
-    var text: String { didSet { detected = nil } }
+    var text: String { didSet { detected = nil; folded = nil } }
     var textLength: Int
     var lineCount: Int
     var hash: String
     var sourceBundleID: String?
-    var sourceName: String?
+    var sourceName: String? { didSet { folded = nil } }
     var imageWidth: Double?
     var imageHeight: Double?
     var reps: [Representation]
     /// Your own label for a pinned item ("SQL: активные заказы"). Searchable.
-    var name: String?
+    var name: String? { didSet { folded = nil } }
     /// When it was pinned: pins are listed in this order, so their ⌘1…⌘9 numbers stay put.
     var pinnedAt: Date?
     /// nil = decide automatically (looks like a password/token); true/false = your choice.
-    var secret: Bool?
+    var secret: Bool? { didSet { folded = nil } }
     /// Text recognised on an image ("" = looked, found nothing). Searchable.
-    var ocrText: String?
+    var ocrText: String? { didSet { folded = nil } }
     /// Last time it was pasted from history. Using something keeps it from being forgotten.
     var usedAt: Date?
     /// Cached result of the secret check: search and drawing ask for it constantly.
     private var detected: Bool?
+    /// What search compares, prepared on first use. Folding every text again on each keystroke
+    /// stalls the window on a long history. A hidden secret's text never gets in here.
+    private var folded: (content: [UInt8], app: [UInt8])?
 
     private enum CodingKeys: String, CodingKey {
         case id, date, pinned, kind, text, textLength, lineCount, hash, sourceBundleID, sourceName
@@ -176,16 +179,52 @@ final class ClipItem: Codable {
     }
 
     /// Every term must match. "@idea" matches only the source app's name.
-    func matches(_ terms: [String]) -> Bool {
+    func matches(_ terms: [SearchTerm]) -> Bool {
         if terms.isEmpty { return true }
-        let content = isSecret ? "" : text + " " + (ocrText ?? "")
-        let hay = content + " " + (name ?? "") + " " + (sourceName ?? "")
-        let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-        return terms.allSatisfy { t in
-            if t.hasPrefix("@"), t.count > 1 {
-                return (sourceName ?? "").range(of: t.dropFirst(), options: opts) != nil
+        let hay = searchable()
+        return terms.allSatisfy { SearchTerm.contains($0.appOnly ? hay.app : hay.content, $0.bytes) }
+    }
+
+    @discardableResult
+    func searchable() -> (content: [UInt8], app: [UInt8]) {
+        if let folded { return folded }
+        let app = SearchTerm.fold(sourceName ?? "")
+        let space = [UInt8(ascii: " ")]
+        let content = isSecret ? [] : SearchTerm.fold(text) + space + SearchTerm.fold(ocrText ?? "")
+        let hay = (content: content + space + SearchTerm.fold(name ?? "") + space + app, app: app)
+        folded = hay
+        return hay
+    }
+}
+
+/// One word of a search, ignoring case and accents.
+struct SearchTerm {
+    let bytes: [UInt8]
+    let appOnly: Bool
+
+    static func parse(_ query: String) -> [SearchTerm] {
+        query.split(whereSeparator: \.isWhitespace).map { word in
+            let app = word.hasPrefix("@") && word.count > 1
+            return SearchTerm(bytes: fold(String(app ? word.dropFirst() : word)), appOnly: app)
+        }
+    }
+
+    static func fold(_ s: String) -> [UInt8] {
+        var s = s
+        // Plain ASCII, i.e. most code and English text, needs no Unicode tables.
+        let ascii = s.withUTF8 { raw -> [UInt8]? in
+            raw.allSatisfy { $0 < 0x80 } ? raw.map { (0x41...0x5A).contains($0) ? $0 | 0x20 : $0 } : nil
+        }
+        return ascii ?? Array(s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .precomposedStringWithCanonicalMapping.utf8)
+    }
+
+    static func contains(_ hay: [UInt8], _ needle: [UInt8]) -> Bool {
+        hay.withUnsafeBytes { h in
+            needle.withUnsafeBytes { n in
+                guard let a = h.baseAddress, let b = n.baseAddress else { return n.isEmpty }
+                return memmem(a, h.count, b, n.count) != nil
             }
-            return hay.range(of: t, options: opts) != nil
         }
     }
 }

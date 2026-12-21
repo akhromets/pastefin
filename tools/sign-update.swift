@@ -1,16 +1,9 @@
 import Foundation
 import CryptoKit
 
-// Keep the release key separate from the certificate used by macOS for Accessibility.
-let keyURL = URL(fileURLWithPath: ".signing/update.key")
-let key: Curve25519.Signing.PrivateKey
-if FileManager.default.fileExists(atPath: keyURL.path) {
-    key = try .init(rawRepresentation: Data(contentsOf: keyURL))
-} else {
-    guard CommandLine.arguments.count == 1 else { fatalError("Missing release key") }
-    key = .init()
-    try key.rawRepresentation.write(to: keyURL, options: .withoutOverwriting)
-}
+// Prints the public release key, or signs the archive given as an argument.
+// This key is separate from the certificate macOS uses for Accessibility.
+let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(contentsOf: URL(fileURLWithPath: ".signing/update.key")))
 if CommandLine.arguments.count == 1 {
     print(key.publicKey.rawRepresentation.base64EncodedString())
 } else {

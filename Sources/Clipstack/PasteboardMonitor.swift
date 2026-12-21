@@ -21,8 +21,14 @@ final class PasteboardMonitor {
     private var lastChange: Int
     private var timer: Timer?
     private let store: HistoryStore
-    /// Called for every recorded item (the queue listens to this). The flag is true for a second ⌘C of the same thing.
     var onSkippedSecret: (() -> Void)?
+    /// The save shortcut copied something that is never recorded: a private copy or an ignored app.
+    var onSkippedSave: (() -> Void)?
+    /// A timed pause ended by itself.
+    var onAutoResume: (() -> Void)?
+    /// macOS refused to hand over a copy.
+    var onAccessDenied: (() -> Void)?
+    /// Called for every recorded item (the queue listens to this). The flag is true for a second ⌘C of the same thing.
     var onCapture: ((ClipItem, Bool) -> Void)?
     private var doubleCopy = DoubleCopyDetector()
     /// Record only copies you ask for. Tests set it directly; the app follows Settings.
@@ -102,35 +108,47 @@ final class PasteboardMonitor {
         let count = pb.changeCount
         if let until = pausedUntil, until <= Date() {
             resume()
+            onAutoResume?()
             return
         }
         guard count != lastChange else { return }
         lastChange = count
+        // Whatever happens to this copy, the save shortcut was meant for it and not for a later one.
+        let asked = armedUntil.map { $0 > Date() } ?? false
+        armedUntil = nil
         guard !isPaused else { return }
-        let source = pb == .general ? NSWorkspace.shared.frontmostApplication : nil
-        if let bid = source?.bundleIdentifier, Settings.shared.ignoredBundleIDs.contains(bid) { breakSeries(); return }
-        guard let capture = Self.read(pb, source: source), pb.changeCount == count else { breakSeries(); return }
-        guard Self.shouldRecord(capture, skipSecrets: Settings.shared.skipSecrets) else {
-            onSkippedSecret?()
+        func skip() {
+            if asked { onSkippedSave?() }
             breakSeries()
+        }
+        let source = pb == .general ? NSWorkspace.shared.frontmostApplication : nil
+        if let bid = source?.bundleIdentifier, Settings.shared.ignoredBundleIDs.contains(bid) { skip(); return }
+        guard let capture = Self.read(pb, source: source), pb.changeCount == count else {
+            if ClipboardAccess.current == .denied { onAccessDenied?(); breakSeries() } else { skip() }
             return
         }
+        let recordable = Self.shouldRecord(capture, skipSecrets: Settings.shared.skipSecrets)
         if onlyWhenAsked && !recordsEverything() {
-            let asked = armedUntil.map { $0 > Date() } ?? false
-            armedUntil = nil
-            // A save is not the second half of a double copy.
-            if asked { doubleCopy = DoubleCopyDetector() }
-            if !asked {
+            if asked {
+                // A save is not the second half of a double copy.
+                doubleCopy = DoubleCopyDetector()
+            } else {
                 // Not saved: ⌘C stays an ordinary clipboard. Copying the same thing twice still pins it.
+                store.trail.reset()
                 guard doubleCopy.register(capture.hash), Settings.shared.doubleCopyPins else {
-                    store.trail.reset()
                     if timer != nil { watchClosely() }
                     return
                 }
+                guard recordable else { onSkippedSecret?(); return }
                 guard let item = store.add(capture) else { breakSeries(); return }
                 onCapture?(item, true)
                 return
             }
+        }
+        guard recordable else {
+            onSkippedSecret?()
+            breakSeries()
+            return
         }
         guard let item = store.add(capture) else { breakSeries(); return }
         let twice = doubleCopy.register(item.hash)
@@ -144,8 +162,6 @@ final class PasteboardMonitor {
         armedUntil = Date().addingTimeInterval(interval)
         if timer != nil { watchClosely() }
     }
-
-    var isArmed: Bool { armedUntil.map { $0 > Date() } ?? false }
 
     /// Save Clipboard from the menu: record what is on the clipboard now.
     @discardableResult
@@ -262,6 +278,33 @@ final class PasteboardMonitor {
 
     static func isStandard(_ type: String) -> Bool {
         type.hasPrefix("public.") || type.hasPrefix("com.apple.") || type.hasPrefix("NS") || type.hasPrefix("Apple ")
+    }
+}
+
+/// macOS 15.4 and later can ask before an app reads the clipboard, or refuse. Without this check
+/// a refusal looks like an empty clipboard, and history silently stops growing.
+enum ClipboardAccess {
+    case allowed, asks, denied
+
+    /// Tests replace this: the real answer lives in System Settings.
+    static var probe: () -> ClipboardAccess = {
+        #if compiler(>=6.1)
+        if #available(macOS 15.4, *) {
+            switch NSPasteboard.general.accessBehavior {
+            case .ask: return .asks
+            case .alwaysDeny: return .denied
+            default: return .allowed
+            }
+        }
+        #endif
+        return .allowed
+    }
+    static var current: ClipboardAccess { probe() }
+
+    static func openSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard") {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
 

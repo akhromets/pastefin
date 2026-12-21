@@ -10,11 +10,7 @@ struct HistoryCipher {
 
     init(key: SymmetricKey) { self.key = key }
 
-    #if STORE
-    private static let service = (Bundle.main.bundleIdentifier ?? "com.akhromets.Pastefin.Unbundled") + ".history"
-    #else
     private static let service = "dev.local.clipstack.history"
-    #endif
 
     static func keychain(create: Bool, service: String = HistoryCipher.service) throws -> Self {
         let query: [String: Any] = [

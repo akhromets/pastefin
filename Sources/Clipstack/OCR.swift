@@ -5,12 +5,32 @@ import Vision
 enum OCR {
     private static let queue = DispatchQueue(label: "dev.local.clipstack.ocr", qos: .utility)
 
+    /// The languages you use on this Mac, then English and Russian. Vision tries them in this order.
+    static let languages = pick(Locale.preferredLanguages, from: {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        return (try? req.supportedRecognitionLanguages()) ?? []
+    }())
+
+    static func pick(_ preferred: [String], from supported: [String]) -> [String] {
+        var out: [String] = []
+        for id in preferred + ["en-US", "ru-RU"] {
+            let want = Locale.Language(identifier: id)
+            let same = supported.filter { Locale.Language(identifier: $0).languageCode == want.languageCode }
+            // Chinese comes in two scripts: take yours first.
+            let match = same.first { Locale.Language(identifier: $0).script == want.script } ?? same.first
+            if let match, !out.contains(match) { out.append(match) }
+        }
+        return out
+    }
+
     static func recognize(_ data: Data, completion: @escaping (String) -> Void) {
         queue.async {
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate
             req.usesLanguageCorrection = true
-            req.recognitionLanguages = ["ru-RU", "en-US"]
+            req.automaticallyDetectsLanguage = true
+            req.recognitionLanguages = languages
             let handler = VNImageRequestHandler(data: data, options: [:])
             try? handler.perform([req])
             let text = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")

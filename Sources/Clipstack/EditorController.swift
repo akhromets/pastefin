@@ -1,7 +1,7 @@
 import AppKit
 import Carbon
 
-/// Small window to edit an item's text (handy for pinned snippets). Doesn't activate Clipstack.
+/// Small window to edit an item's text (handy for pinned snippets). Doesn't activate Pastefin.
 final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let store: HistoryStore
     private var panel: KeyPanel!
@@ -15,14 +15,6 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let n = textView.string.count
         count.stringValue = n == 1 ? "1 character" : "\(n.formatted()) characters"
     }
-
-    #if DEBUG
-    func snapshot(_ item: ClipItem, path: String) {
-        prepare(item)
-        panel.contentView?.superview?.writeSample(path)
-        cancel()
-    }
-    #endif
 
     init(store: HistoryStore) {
         self.store = store

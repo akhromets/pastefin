@@ -8,7 +8,7 @@ private final class ShelfPanel: NSPanel {
 }
 
 class DraggableClipButton: NSButton, NSDraggingSource {
-    var dragWriter: (() -> NSPasteboardItem?)?
+    var dragWriter: (() -> [NSPasteboardItem])?
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         .copy
@@ -29,13 +29,17 @@ class DraggableClipButton: NSButton, NSDraggingSource {
             }
             let point = next.locationInWindow
             guard hypot(point.x - start.x, point.y - start.y) > 4 else { continue }
-            guard let writer = dragWriter?(), let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return }
+            guard let writers = dragWriter?(), !writers.isEmpty, let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return }
             cacheDisplay(in: bounds, to: rep)
             let preview = NSImage(size: bounds.size)
             preview.addRepresentation(rep)
-            let item = NSDraggingItem(pasteboardWriter: writer)
-            item.setDraggingFrame(bounds, contents: preview)
-            beginDraggingSession(with: [item], event: next, source: self)
+            // One picture for the card, whatever number of files it carries.
+            let items = writers.enumerated().map { n, writer in
+                let item = NSDraggingItem(pasteboardWriter: writer)
+                item.setDraggingFrame(bounds, contents: n == 0 ? preview : nil)
+                return item
+            }
+            beginDraggingSession(with: items, event: next, source: self)
             return
         }
     }
@@ -196,8 +200,8 @@ final class Shelf: NSObject {
             row.isBordered = false
             row.title = clip.listTitle
             row.dragWriter = { [weak store, weak clip] in
-                guard let store, let clip, store.items.contains(where: { $0 === clip }) else { return nil }
-                return PanelController.dragItem(clip, store: store)
+                guard let store, let clip, store.items.contains(where: { $0 === clip }) else { return [] }
+                return PanelController.dragItems(clip, store: store)
             }
             row.toolTip = "Drag to insert · Drag the header to move the shelf"
             row.tag = i
