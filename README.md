@@ -22,7 +22,7 @@
   </picture>
 </p>
 
-**[Pastefin 2.1.0](https://github.com/akhromets/pastefin/releases/tag/v2.1.0)** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
+**[Pastefin 2.2.0](https://github.com/akhromets/pastefin/releases/tag/v2.2.0)** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
 
 
 ## Copy once, use it again
@@ -47,7 +47,7 @@ To pick your own set, **⌘-click** up to nine cards in history and press **⌘D
 
 ## Install
 
-**macOS 14+** · Apple silicon and Intel · [Download 2.1.0 DMG](https://github.com/akhromets/pastefin/releases/download/v2.1.0/Pastefin-2.1.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
+**macOS 14+** · Apple silicon and Intel · [Download 2.2.0 DMG](https://github.com/akhromets/pastefin/releases/download/v2.2.0/Pastefin-2.2.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
 
 **From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy.
 
