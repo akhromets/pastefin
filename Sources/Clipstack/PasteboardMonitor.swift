@@ -17,17 +17,20 @@ final class PasteboardMonitor {
         "net.antelle.keeweb",
     ]
 
-    private let pb = NSPasteboard.general
+    let pb: NSPasteboard
     private var lastChange: Int
     private var timer: Timer?
     private let store: HistoryStore
     /// Called for every recorded item (the queue listens to this). The flag is true for a second ⌘C of the same thing.
+    var onSkippedSecret: (() -> Void)?
     var onCapture: ((ClipItem, Bool) -> Void)?
     private var doubleCopy = DoubleCopyDetector()
     /// Right after a copy we look more often for a moment, so a quick second ⌘C isn't merged into the first.
     private var fastTimer: Timer?
 
-    private(set) var pausedUntil: Date?
+    private(set) var pausedUntil: Date? {
+        didSet { UserDefaults.standard.set(pausedUntil, forKey: "recordingPausedUntil") }
+    }
     var isPaused: Bool {
         if let p = pausedUntil { return p > Date() }
         return false
@@ -36,19 +39,24 @@ final class PasteboardMonitor {
     static let maxItemBytes = 50 * 1024 * 1024
     static let privateTypesBudget = 20 * 1024 * 1024
 
-    init(store: HistoryStore) {
+    init(store: HistoryStore, pasteboard: NSPasteboard = .general) {
+        pb = pasteboard
         self.store = store
+        if pasteboard == .general, let until = UserDefaults.standard.object(forKey: "recordingPausedUntil") as? Date, until > Date() {
+            pausedUntil = until
+        }
         // Whatever is on the clipboard at launch is not recorded: only new copies are.
         lastChange = pb.changeCount
     }
 
     func start() {
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)   // keeps running while menus are open
         timer = t
     }
 
     func pause(for interval: TimeInterval?) {
+        breakSeries()
         pausedUntil = interval.map { Date().addingTimeInterval($0) } ?? .distantFuture
         NotificationCenter.default.post(name: .historyChanged, object: nil)
     }
@@ -62,21 +70,46 @@ final class PasteboardMonitor {
     /// Our own writes bump changeCount; remember it so we don't record them.
     func noteOwnWrite() { lastChange = pb.changeCount }
 
-    private func tick() {
+    var onBreak: (() -> Void)?
+
+    private func breakSeries() {
+        doubleCopy = DoubleCopyDetector()
+        store.trail.reset()
+        onBreak?()
+    }
+
+    func tick() {
         let count = pb.changeCount
+        if let until = pausedUntil, until <= Date() {
+            resume()
+            return
+        }
         guard count != lastChange else { return }
         lastChange = count
-        if let p = pausedUntil {
-            if p > Date() { return }
-            pausedUntil = nil
-            NotificationCenter.default.post(name: .historyChanged, object: nil)
+        guard !isPaused else { return }
+        let source = pb == .general ? NSWorkspace.shared.frontmostApplication : nil
+        if let bid = source?.bundleIdentifier, Settings.shared.ignoredBundleIDs.contains(bid) { breakSeries(); return }
+        guard let capture = Self.read(pb, source: source), pb.changeCount == count else { breakSeries(); return }
+        guard Self.shouldRecord(capture, skipSecrets: Settings.shared.skipSecrets) else {
+            onSkippedSecret?()
+            breakSeries()
+            return
         }
-        guard let capture = Self.read(pb) else { return }
-        if let bid = capture.source?.bundleIdentifier, Settings.shared.ignoredBundleIDs.contains(bid) { return }
-        let item = store.add(capture)
+        guard let item = store.add(capture) else { breakSeries(); return }
         let twice = doubleCopy.register(item.hash)
+        if !(twice && Settings.shared.doubleCopyPins) { store.trail.record(item) }
         onCapture?(item, twice)
-        watchClosely()
+        if timer != nil { watchClosely() }
+    }
+
+    static func shouldRecord(_ capture: Capture, skipSecrets: Bool) -> Bool {
+        guard skipSecrets else { return true }
+        if capture.kind != .file && capture.kind != .image && ClipItem.sensitiveText(capture.text) { return false }
+        let start = capture.kind == .image || capture.kind == .file ? 0 : 1
+        return !capture.items.dropFirst(start).joined().contains { entry in
+            entry.type == NSPasteboard.PasteboardType.string.rawValue &&
+                ClipItem.sensitiveText(String(decoding: entry.data, as: UTF8.self))
+        }
     }
 
     private func watchClosely() {
@@ -99,6 +132,7 @@ final class PasteboardMonitor {
 
         var items: [[(type: String, data: Data)]] = []
         var total = 0
+        var standardBytes = 0
         for it in pbItems {
             var entries: [(type: String, data: Data)] = []
             for t in it.types {
@@ -108,8 +142,12 @@ final class PasteboardMonitor {
                 // Reading them would freeze us on every copy; the public formats (text/RTF/HTML/images) are kept.
                 if Self.skippedPrefixes.contains(where: { t.rawValue.hasPrefix($0) }) { continue }
                 guard let d = it.data(forType: t) else { continue }
-                entries.append((t.rawValue, d))
                 total += d.count
+                if isStandard(t.rawValue) {
+                    standardBytes += d.count
+                    if standardBytes > maxItemBytes { return nil }
+                } else if total > privateTypesBudget { continue }
+                entries.append((t.rawValue, d))
             }
             items.append(entries)
         }

@@ -27,7 +27,7 @@ final class EditorController: NSObject, NSWindowDelegate {
     }
 
     @objc private func save() {
-        if let item { store.updateText(item, textView.string) }
+        guard let current = item, store.updateText(current, textView.string) else { return }
         item = nil
         panel.orderOut(nil)
         HUD.show("Saved")

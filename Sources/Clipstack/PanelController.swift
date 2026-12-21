@@ -17,6 +17,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private let store: HistoryStore
     private let paster: Paster
     private let queue: QueueController
+    lazy var shelf = Shelf(store: store, paster: paster, queue: queue)
+    private let floatButton = NSButton()
+    private let seriesButton = NSButton()
+    private let pasteButton = NSButton()
 
     private var panel: KeyPanel!
     private let search = NSTextField()
@@ -118,7 +122,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         search.stringValue = ""
         reload(keepSelection: false)
         refreshChrome()
-        panel.setContentSize(NSSize(width: 760, height: 470))
+        panel.setContentSize(NSSize(width: 760, height: 514))
         let screen = Self.screenOfFrontWindow()
             ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let f = screen?.visibleFrame {
@@ -126,6 +130,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             panel.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.minY + f.height * 0.62 - size.height / 2))
         }
         if takeFocus {
+            paster.target = PasteTarget.current
             panel.makeKeyAndOrderFront(nil)
             panel.makeFirstResponder(search)
         } else {
@@ -151,6 +156,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     }
 
     func close() {
+        store.purgeUndo()
         undoTimer?.invalidate()
         undoBtn.isHidden = true
         pasteOnRelease = false
@@ -236,13 +242,66 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private func pasteSelected(invertPlain: Bool) {
         let items = selectedItems
         guard !items.isEmpty else { return }
+        if queue.isActive { queue.stop() }
         let plain = Settings.shared.plainByDefault != invertPlain
         close()
         if items.count == 1 {
             paster.paste(items[0], plain: plain)
         } else {
-            paster.pasteText(items.map { store.fullText($0) }.joined(separator: "\n"))
+            paster.pasteText(items.map { store.fullText($0) }.joined(separator: "\n"), sensitive: items.contains(where: \.isSecret))
         }
+    }
+
+    @objc func floatRecent() {
+        let picks = Array(store.items.prefix(4))
+        close()
+        shelf.show(picks)
+    }
+
+    @objc private func floatSelection() {
+        let picks = selectedItems
+        guard !picks.isEmpty else { return }
+        guard picks.count <= 9 else { HUD.show("Select up to 9 items"); return }
+        close()
+        shelf.show(picks)
+    }
+
+    @objc private func useSelection() { pasteSelected(invertPlain: false) }
+
+    @objc private func recentMenu() {
+        let menu = NSMenu()
+        for count in 2...9 {
+            guard let clips = store.trail.last(count, in: store.items) else { break }
+            let item = menu.addItem(withTitle: "Last \(count) copies", action: nil, keyEquivalent: "")
+            item.submenu = reviewMenu(clips)
+        }
+        if menu.items.isEmpty { HUD.show("Copy at least two items first"); return }
+        menu.popUp(positioning: nil, at: .zero, in: seriesButton)
+    }
+
+    private func reviewMenu(_ clips: [ClipItem]) -> NSMenu {
+        let menu = NSMenu()
+        for (index, clip) in clips.enumerated() {
+            let title = String(clip.listTitle.prefix(45))
+            let mark = clip.isSecret ? "🔒 " : ""
+            menu.addItem(withTitle: "\(index + 1)   \(mark)\(title)", action: nil, keyEquivalent: "")
+        }
+        menu.addItem(.separator())
+        let go = menu.addItem(withTitle: "Paste in Order", action: #selector(startReviewed(_:)), keyEquivalent: "\r")
+        go.target = self
+        go.representedObject = clips.map { ($0.id, $0.hash) }
+        return menu
+    }
+
+    @objc private func startReviewed(_ sender: NSMenuItem) {
+        guard let expected = sender.representedObject as? [(UUID, String)],
+              let clips = store.trail.last(expected.count, in: store.items),
+              zip(clips, expected).allSatisfy({ $0.id == $1.0 && $0.hash == $1.1 }) else {
+            HUD.show("Copies changed", detail: "Review the order again")
+            return
+        }
+        close()
+        queue.begin(with: clips, pasteFirst: true)
     }
 
     private func paste(at index: Int) {
@@ -254,6 +313,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private func copySelected() {
         let items = selectedItems
         guard !items.isEmpty else { return }
+        if queue.isActive { queue.stop() }
         close()
         if items.count == 1 {
             paster.write(items[0], plain: Settings.shared.plainByDefault)
@@ -279,6 +339,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private func pasteSeries() {
         let items = seriesForSelection
         guard !items.isEmpty else { return }
+        if queue.isActive { queue.stop() }
         close()
         if items.count == 1 {
             paster.paste(items[0], plain: Settings.shared.plainByDefault)
@@ -296,6 +357,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         guard !items.isEmpty else { return }
         let first = table.selectedRowIndexes.first ?? 0
         store.remove(items)
+        guard store.canUndoRemove else { return }
         offerUndo()
         reload(keepSelection: false)
         if !rows.isEmpty {
@@ -311,7 +373,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     private func offerUndo() {
         undoBtn.isHidden = false
         undoTimer?.invalidate()
-        let t = Timer(timeInterval: 6, repeats: false) { [weak self] _ in self?.undoBtn.isHidden = true }
+        let t = Timer(timeInterval: 6, repeats: false) { [weak self] _ in
+            self?.undoBtn.isHidden = true
+            self?.store.purgeUndo()
+        }
         RunLoop.main.add(t, forMode: .common)
         undoTimer = t
     }
@@ -404,16 +469,26 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
         if let n = digits.firstIndex(of: Int(e.keyCode)) {
             if shift {
-                // ⇧⌘3: the last three copies, one by one
-                guard rows.indices.contains(recentStart + n) else { return true }
-                table.selectRowIndexes([recentStart + n], byExtendingSelection: false)
-                pasteSeries()
+                guard let clips = store.trail.last(n + 1, in: store.items) else {
+                    HUD.show("Not enough recent copies", detail: "Copy \(n + 1) items without gaps")
+                    return true
+                }
+                if let only = clips.first, clips.count == 1 {
+                    close()
+                    if queue.isActive { queue.stop() }
+                    paster.paste(only, plain: Settings.shared.plainByDefault)
+                } else {
+                    reviewMenu(clips).popUp(positioning: nil, at: .zero, in: seriesButton)
+                }
             } else {
                 paste(at: n)
             }
             return true
         }
         switch Int(e.keyCode) {
+        case kVK_ANSI_D:
+            if shift { floatRecent() } else { floatSelection() }
+            return true
         case kVK_ANSI_P: togglePinSelected(); return true
         case kVK_ANSI_R: startRename(); return true
         case kVK_ANSI_E: startEdit(); return true
@@ -549,7 +624,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         guard let t = sender.representedObject as? Transform, let it = selectedItems.first,
               let out = t.apply(store.fullText(it)) else { return }
         close()
-        paster.pasteText(out)
+        paster.pasteText(out, sensitive: it.isSecret)
     }
 
     @objc private func pasteOCRAction() {
@@ -622,6 +697,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             _ = add("Paste Text from Image", #selector(pasteOCRAction), symbol: "text.viewfinder")
             _ = add("Copy Text from Image", #selector(copyOCRAction))
         }
+        _ = add("Add to Floating Shelf", #selector(floatSelection), key: "d", mods: .command, symbol: "rectangle.on.rectangle")
         _ = add("Copy Without Pasting", #selector(copyAction), key: "c", mods: .command, symbol: "doc.on.doc")
         menu.addItem(.separator())
         _ = add(it.pinned ? "Unpin" : "Pin", #selector(pinAction), key: "p", mods: .command, symbol: it.pinned ? "pin.slash" : "pin")
@@ -670,9 +746,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
         guard rows.indices.contains(row), renaming == nil else { return nil }
-        let it = rows[row]
-        let pbi = NSPasteboardItem()
+        let pbi = Self.dragItem(rows[row], store: store)
         pbi.setString(String(row), forType: Self.rowDragType)
+        return pbi
+    }
+
+    static func dragItem(_ it: ClipItem, store: HistoryStore) -> NSPasteboardItem {
+        let pbi = NSPasteboardItem()
         switch it.kind {
         case .image:
             if let d = store.imageData(it), let img = NSImage(data: d), let tiff = img.tiffRepresentation {
@@ -791,6 +871,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
 
     private func updatePreview() {
         let items = selectedItems
+        floatButton.isEnabled = !items.isEmpty
+        pasteButton.isEnabled = !items.isEmpty
+        pasteButton.title = paster.canAutoPaste ? "Paste  ↩" : "Copy  ↩"
         emptyLabel.isHidden = !rows.isEmpty
         if rows.isEmpty {
             if store.items.isEmpty {
@@ -880,7 +963,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
     // MARK: - Layout
 
     private func build() {
-        panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 470),
+        panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 514),
                          styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
                          backing: .buffered, defer: false)
         panel.titleVisibility = .hidden
@@ -892,8 +975,8 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.delegate = self
         // Fixed size: content (a big image, a long line) must never resize or shift the window.
-        panel.contentMinSize = NSSize(width: 760, height: 470)
-        panel.contentMaxSize = NSSize(width: 760, height: 470)
+        panel.contentMinSize = NSSize(width: 760, height: 514)
+        panel.contentMaxSize = NSSize(width: 760, height: 514)
         for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { panel.standardWindowButton(b)?.isHidden = true }
         panel.keyHandler = { [weak self] e in self?.handleKey(e) ?? false }
 
@@ -1056,7 +1139,32 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         let line1 = hline()
         for v in [header, line1] { v.setContentHuggingPriority(.required, for: .vertical) }
 
-        let root = NSStackView(views: [header, line1, split])
+        func configure(_ b: NSButton, _ title: String, _ symbol: String, _ action: Selector) {
+            b.title = title
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            b.imagePosition = .imageLeading
+            b.bezelStyle = .rounded
+            b.font = .systemFont(ofSize: 12, weight: .medium)
+            b.refusesFirstResponder = true
+            b.target = self
+            b.action = action
+        }
+        configure(floatButton, "Add to Shelf  ⌘D", "plus.rectangle.on.rectangle", #selector(floatSelection))
+        let recent = NSButton()
+        configure(recent, "Float Recent  ⇧⌘D", "macwindow.on.rectangle", #selector(floatRecent))
+        recent.toolTip = "Keep the last four items above other windows. Click any item to reuse it."
+        configure(seriesButton, "Queue…", "list.number", #selector(recentMenu))
+        configure(pasteButton, "Paste  ↩", "return", #selector(useSelection))
+        pasteButton.imagePosition = .noImage
+        pasteButton.bezelStyle = .rounded
+        pasteButton.bezelColor = .controlAccentColor
+        let spring = NSView()
+        spring.setContentHuggingPriority(.init(1), for: .horizontal)
+        let footer = NSStackView(views: [recent, floatButton, spring, seriesButton, pasteButton])
+        footer.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 14)
+        footer.spacing = 12
+        footer.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let root = NSStackView(views: [header, line1, split, hline(), footer])
         root.orientation = .vertical
         root.spacing = 0
         root.alignment = .width

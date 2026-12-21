@@ -16,6 +16,7 @@ final class QueueController {
     var isPanelKey: () -> Bool = { false }
     var onChange: () -> Void = {}
 
+    private var generation = UUID()
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var idleWork: DispatchWorkItem?
@@ -45,14 +46,15 @@ final class QueueController {
     /// is pasted right away and the rest follow on each ⌘V.
     func begin(with preset: [ClipItem], pasteFirst: Bool = false) {
         guard Paster.isTrusted else {
-            HUD.show("The queue needs Accessibility access", detail: "Settings will open — turn on Clipstack", duration: 3)
+            HUD.show("The queue needs Accessibility access", detail: "Settings will open — turn on Pastefin", duration: 3)
             Paster.requestAccessibility()
             return
         }
         guard installTap() else {
-            HUD.show("Couldn’t start the queue", detail: "Check Accessibility access for Clipstack", duration: 3)
+            HUD.show("Couldn’t start the queue", detail: "Check Accessibility access for Pastefin", duration: 3)
             return
         }
+        generation = UUID()
         items = preset
         cursor = 0
         isActive = true
@@ -60,7 +62,10 @@ final class QueueController {
         if pasteFirst, !preset.isEmpty {
             paster.write(items[0], plain: Settings.shared.plainByDefault)
             cursor = 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { Paster.pressCommandV() }  // marked: the tap ignores it
+            let started = generation
+            paster.schedulePaste(stillValid: { [weak self] in
+                self?.generation == started && self?.cursor == 1
+            }, cancelled: { [weak self] in self?.stop() })
             if items.count > 1 {
                 HUD.show("Pasted 1 of \(items.count)", detail: "Next ⌘V: " + items[1].safeTitle, duration: 2)
                 onChange()
@@ -74,6 +79,23 @@ final class QueueController {
             HUD.show("\(preset.count) in queue", detail: "Each ⌘V pastes the next", duration: 2.2)
         }
         onChange()
+    }
+
+    func skip() {
+        guard isActive, remaining > 0 else { return }
+        cursor += 1
+        if remaining == 0 { stop(); HUD.show("Queue finished"); return }
+        touch()
+        onChange()
+        HUD.show("Skipped", detail: "Next ⌘V: " + items[cursor].listTitle)
+    }
+
+    func rewind() {
+        guard isActive, cursor > 0 else { return }
+        cursor -= 1
+        touch()
+        onChange()
+        HUD.show("Back one item", detail: "Next ⌘V: " + items[cursor].listTitle)
     }
 
     func stop() {
@@ -90,7 +112,7 @@ final class QueueController {
     func captured(_ item: ClipItem) {
         guard isActive else { return }
         // Accidental double ⌘C of the same thing is not a second entry.
-        if items.count > cursor, items.last === item { return }
+        if Settings.shared.doubleCopyPins && items.count > cursor && items.last === item { return }
         items.append(item)
         touch()
         HUD.show("In queue: \(remaining)", detail: item.safeTitle, duration: 1.1)
@@ -137,7 +159,7 @@ final class QueueController {
         let hk = Settings.shared.historyHotKey
         if HotKeySpec.carbonModifiers(from: NSEvent.ModifierFlags(rawValue: UInt(f.rawValue))) == hk.modifiers,
            CGKeyCode(hk.keyCode) == CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)) { return false }
-        return f.contains(.maskCommand) && !f.contains(.maskControl)
+        return f.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]) == .maskCommand
     }
 
     fileprivate func reenableTap() {

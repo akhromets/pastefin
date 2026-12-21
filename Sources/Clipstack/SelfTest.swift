@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 /// `Clipstack --selftest`: checks capture filtering and history logic on a private pasteboard
 /// and a temporary store. Never touches the real clipboard or your history.
@@ -11,6 +12,7 @@ enum SelfTest {
     }
 
     static func run() -> Bool {
+        let vault = HistoryCipher(key: SymmetricKey(size: .bits256))
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("clipstack-selftest-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let pb = NSPasteboard(name: .init("dev.local.clipstack.selftest.\(UUID().uuidString)"))
@@ -54,11 +56,11 @@ enum SelfTest {
         check(image?.kind == .image && image?.imageSize?.width ?? 0 >= 3, "image is captured with size")
 
         print("History")
-        let store = HistoryStore(directory: tmp)
+        let store = HistoryStore(directory: tmp, testCipher: vault)
         put([(.string, Data("first".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!)
         put([(.string, Data("second".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!)
         put([(.string, Data("first".utf8)), (.html, Data("<b>first</b>".utf8))])
-        let again = store.add(PasteboardMonitor.read(pb, source: nil)!)
+        let again = store.add(PasteboardMonitor.read(pb, source: nil)!)!
         check(store.items.count == 2, "copying the same text again does not duplicate")
         check(store.items.first === again && again.reps.count == 2, "…it moves to the top with the newest formats")
 
@@ -94,28 +96,29 @@ enum SelfTest {
         check(store.fullText(store.items[0]) == "ёлка привет", "full text is read back from disk")
 
         store.saveNow()
-        let reloaded = HistoryStore(directory: tmp)
+        let reloaded = HistoryStore(directory: tmp, testCipher: vault)
         check(reloaded.items.count == 3 && reloaded.pins.count == 2, "history and pins survive a restart")
         let perms = (try? FileManager.default.attributesOfItem(atPath: tmp.appendingPathComponent("index.json").path))?[.posixPermissions] as? Int
         check(perms == 0o600, "index file is private (0600)")
 
+        let oldLimit = UserDefaults.standard.object(forKey: "historyLimit")
         Settings.shared.historyLimit = 20
         for i in 0..<30 { put([(.string, Data("n\(i)".utf8))]); store.add(PasteboardMonitor.read(pb, source: nil)!) }
         check(store.items.filter { !$0.pinned }.count == 20 && store.items.contains { $0.pinned },
               "limit drops the oldest but never pinned")
-        UserDefaults.standard.removeObject(forKey: "historyLimit")
+        UserDefaults.standard.set(oldLimit, forKey: "historyLimit")
 
         store.clear(keepPinned: true)
         check(store.items.count == 2 && store.items.allSatisfy(\.pinned), "clear keeps pinned")
 
         print("Short memory")
         let memDir = tmp.appendingPathComponent("memory")
-        let mem = HistoryStore(directory: memDir)
+        let mem = HistoryStore(directory: memDir, testCipher: vault)
         func text(_ t: String) -> Capture? {
             put([(.string, Data(t.utf8))]); return PasteboardMonitor.read(pb, source: nil)
         }
-        let old = mem.add(text("old copy")!), used = mem.add(text("old but pasted")!), kept = mem.add(text("old but pinned")!)
-        let fresh = mem.add(text("fresh copy")!)
+        let old = mem.add(text("old copy")!)!, used = mem.add(text("old but pasted")!)!, kept = mem.add(text("old but pinned")!)!
+        let fresh = mem.add(text("fresh copy")!)!
         let weekAgo = Date().addingTimeInterval(-8 * 86_400)
         for i in [old, used, kept] { i.date = weekAgo }
         mem.togglePin(kept)
@@ -181,6 +184,187 @@ enum SelfTest {
         let ed = store.items.first!
         store.updateText(ed, "SELECT 1;")
         check(store.fullText(ed) == "SELECT 1;" && ed.kind == .text && ed.hash == Hashing.text("SELECT 1;"), "edited text is saved as plain text")
+
+        print("Recovery")
+        mem.remove(fresh)
+        mem.purgeUndo()
+        check(!mem.canUndoRemove && !FileManager.default.fileExists(atPath: memDir.appendingPathComponent("blobs/\(fresh.id)").path), "expired undo removes files")
+        mem.saveNow()
+        let index = memDir.appendingPathComponent("index.json")
+        let bad = Data("broken".utf8)
+        try! bad.write(to: index)
+        let damaged = HistoryStore(directory: memDir, testCipher: vault)
+        damaged.saveNow()
+        check(damaged.loadFailed && (try? Data(contentsOf: index)) == bad && mem.data(kept, kept.reps[0]) != nil, "invalid index and blobs survive quit")
+        try! FileManager.default.removeItem(at: index)
+        check(HistoryStore(directory: memDir, testCipher: vault).loadFailed, "missing index with existing blobs blocks recording")
+
+        print("Privacy")
+        for value in ["MySecret!123", "curl -H 'Authorization: Bearer demo12345678'",
+                      "https://example.com/?access_token=example123", "export X=ghp_example123456789"] {
+            let sample = text(value)!
+            check(!PasteboardMonitor.shouldRecord(sample, skipSecrets: true), "sensitive copy excluded before storage")
+            check(PasteboardMonitor.shouldRecord(sample, skipSecrets: false), "optional capture works")
+        }
+        check(PasteboardMonitor.shouldRecord(text("let total = price * count")!, skipSecrets: true), "ordinary code survives")
+        check(!manual.matches(["Local"]) && manual.matches(["RAM"]), "secret searchable only by metadata")
+
+        print("Paste destination")
+        let target = PasteTarget(pid: 7, window: 10)
+        check(target.permits(target, expected: 4, actual: 4), "unchanged destination")
+        check(!target.permits(.init(pid: 8, window: 10), expected: 4, actual: 4), "different app cancels paste")
+        check(!target.permits(.init(pid: 7, window: 11), expected: 4, actual: 4), "different window cancels paste")
+        check(!target.permits(target, expected: 4, actual: 5), "new copy cancels paste")
+        check(!target.permits(nil, expected: 4, actual: 4), "unknown target cancels paste")
+
+        print("Write failures")
+        let fm = FileManager.default
+        let testDir = tmp.appendingPathComponent("failure")
+        let testStore = HistoryStore(directory: testDir, testCipher: vault)
+        let original = testStore.add(text("original")!)!
+        let oldReps = original.reps.map(\.file)
+        var errors = 0
+        testStore.onWriteError = { errors += 1 }
+        let live = testDir.appendingPathComponent("index.json")
+        let backup = testDir.appendingPathComponent("saved.json")
+        try! fm.moveItem(at: live, to: backup)
+        try! fm.createDirectory(at: live, withIntermediateDirectories: false)
+        check(!testStore.updateText(original, "edited"), "failed index commit rejects edit")
+        check(testStore.add(text("original")!) == nil, "failed duplicate refresh rejected")
+        check(testStore.add(text("another")!) == nil, "failed new capture rejected")
+        testStore.clear()
+        check(testStore.items.first === original && errors == 4, "clear rolls back and each failure is reported")
+        check(original.reps.map(\.file) == oldReps && testStore.fullText(original) == "original", "old files retained")
+        try! fm.removeItem(at: live)
+        try! fm.moveItem(at: backup, to: live)
+        let reopened = HistoryStore(directory: testDir, testCipher: vault)
+        check(reopened.items.count == 1 && reopened.fullText(reopened.items[0]) == "original", "previous generation survives restart")
+        let blobDir = testDir.appendingPathComponent("blobs")
+        let savedDir = testDir.appendingPathComponent("saved")
+        try! fm.moveItem(at: blobDir, to: savedDir)
+        try! Data([0]).write(to: blobDir)
+        check(!testStore.updateText(original, "edited") && errors == 5, "blob failure rejected before commit")
+        try! fm.removeItem(at: blobDir)
+        try! fm.moveItem(at: savedDir, to: blobDir)
+        check(testStore.fullText(original) == "original", "original intact after blob failure")
+        let new = testStore.add(text("abc")!)!
+        let cap = new.reps.reduce(0) { $0 + $1.size }
+        check(testStore.overLimit(bytes: cap).first === original, "disk cap evicts oldest first")
+        testStore.togglePin(original)
+        check(testStore.overLimit(bytes: cap).isEmpty, "pins excluded from disk cap")
+
+        print("Encrypted storage")
+        let legacy = tmp.appendingPathComponent("legacy")
+        let legacyIndex = legacy.appendingPathComponent("index.json")
+        let password = "DemoOnly!87Secure"
+        let pin = ClipItem(kind: .rich, fullText: password, hash: Hashing.text(password), source: nil)
+        pin.name = "Synthetic local login"
+        pin.pinned = true
+        pin.pinnedAt = Date()
+        let dir = legacy.appendingPathComponent("blobs/\(pin.id)")
+        try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let bytes = Data(password.utf8)
+        let html = Data("<b>\(password)</b>".utf8)
+        pin.reps = [
+            Representation(item: 0, type: NSPasteboard.PasteboardType.string.rawValue, file: "0-0.bin", size: bytes.count),
+            Representation(item: 0, type: NSPasteboard.PasteboardType.html.rawValue, file: "0-1.bin", size: html.count)
+        ]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let originalIndex = try! encoder.encode([pin])
+        try! originalIndex.write(to: legacyIndex)
+        let oldText = dir.appendingPathComponent("0-0.bin")
+        let oldHTML = dir.appendingPathComponent("0-1.bin")
+        try! bytes.write(to: oldText)
+        let failed = HistoryStore(directory: legacy, testCipher: vault)
+        check(failed.loadFailed && !failed.saveNow() && (try? Data(contentsOf: legacyIndex)) == originalIndex &&
+              (try? Data(contentsOf: oldText)) == bytes, "incomplete migration preserves originals")
+        try! html.write(to: oldHTML)
+        let migrated = HistoryStore(directory: legacy, testCipher: vault)
+        check(!migrated.loadFailed && migrated.pins.first?.id == pin.id && migrated.pins.first?.name == pin.name,
+              "migration preserves named pins")
+        check(!fm.fileExists(atPath: oldText.path) && !fm.fileExists(atPath: oldHTML.path), "legacy plaintext removed after commit")
+        let encryptedIndex = try! Data(contentsOf: legacyIndex)
+        check(HistoryCipher.encrypted(encryptedIndex) && encryptedIndex.range(of: bytes) == nil &&
+              encryptedIndex.range(of: Data(pin.name!.utf8)) == nil, "index protects labels and content")
+        let wrong = HistoryStore(directory: legacy, testCipher: HistoryCipher(key: SymmetricKey(size: .bits256)))
+        check(wrong.loadFailed && !wrong.saveNow() && (try? Data(contentsOf: legacyIndex)) == encryptedIndex,
+              "unavailable original key cannot overwrite index")
+        let restarted = HistoryStore(directory: legacy, testCipher: vault)
+        let restored = restarted.pins[0]
+        check(restored.isSecret && restored.listTitle == pin.name && restarted.fullText(restored) == password &&
+              restarted.data(restored, restored.reps[1]) == html, "secret stays masked, named and pasteable after restart")
+        check(restored.reps.allSatisfy { rep in
+            let stored = try! Data(contentsOf: dir.appendingPathComponent(rep.file))
+            return HistoryCipher.encrypted(stored) && stored.range(of: bytes) == nil
+        }, "every representation is encrypted")
+        let firstFile = dir.appendingPathComponent(restored.reps[0].file)
+        let secondFile = dir.appendingPathComponent(restored.reps[1].file)
+        try! Release.swap(firstFile, secondFile)
+        check(restarted.data(restored, restored.reps[0]) == nil, "misplaced encrypted representation rejected")
+        try! Release.swap(firstFile, secondFile)
+        let freshCopy = restarted.add(text(password)!)!
+        check(freshCopy === restored && freshCopy.pinned && freshCopy.name == pin.name, "recopy keeps the same pin")
+        check(restarted.updateText(freshCopy, "Next!Login74") && restarted.fullText(freshCopy) == "Next!Login74" &&
+              freshCopy.isSecret, "encrypted edit survives readback")
+        try! originalIndex.write(to: legacyIndex)
+        check(HistoryStore(directory: legacy, testCipher: vault).loadFailed, "migrated store refuses plaintext downgrade")
+
+        print("Pastefin sessions")
+        let session = HistoryStore(directory: tmp.appendingPathComponent("session"), testCipher: vault)
+        let monitor = PasteboardMonitor(store: session, pasteboard: pb)
+        let writer = Paster(store: session, monitor: monitor)
+        func capture(_ value: String) {
+            put([(.string, Data(value.utf8))])
+            monitor.tick()
+        }
+        func recent(_ count: Int) -> [String]? {
+            session.trail.last(count, in: session.items)?.map(\.text)
+        }
+        for s in ["A", "B", "A"] { capture(s) }
+        check(recent(3) == ["A","B","A"] && session.items.count == 2, "repeat without duplicate rows")
+        for s in ["X","A","B","A"] { capture(s) }
+        check(recent(3) == ["A","B","A"], "unrelated older item never fills a repeat")
+        let bClip = session.items.first { $0.text == "B" }!
+        session.togglePin(bClip)
+        for s in ["X","A","B","C"] { capture(s) }
+        check(recent(3) == ["A","B","C"], "recopied pin stays in chronological order")
+        let abc = session.trail.last(3, in: session.items)!
+        let shelf = Shelf.combine([abc[1],abc[0]], with: [abc[0],abc[2]])
+        check(shelf.map(\.text) == ["B","A","C"], "shelf merges picks without duplicates")
+        for n in [1,0,1,2] {
+            writer.paste(shelf[n], plain: true)
+            monitor.tick()
+            check(pb.string(forType: .string) == shelf[n].text, "shelf pick can be repeated with no queue")
+        }
+        check(recent(3) == ["A","B","C"], "writes by Pastefin do not add copy events")
+        session.remove(bClip)
+        check(recent(2) == nil && recent(1) == ["C"], "deletion breaks a series")
+        session.undoRemove()
+        check(recent(2) == nil, "undo does not backfill an old series")
+        capture("D")
+        session.updateText(abc[2], "modified")
+        check(recent(2) == nil, "editing cannot silently change an earlier copy")
+        put([(.string, Data("protected".utf8)), (.init("org.nspasteboard.ConcealedType"), Data())])
+        monitor.tick()
+        capture("E")
+        check(recent(2) == nil && recent(1) == ["E"], "protected copy breaks the sequence")
+        for n in 1...12 { capture("value\(n)") }
+        check(recent(10) == nil && recent(9)?.first == "value4", "only nine events retained")
+        check(Shelf.combine(session.items, with: []).count == 9, "shelf has nine slots")
+        let nextSession = HistoryStore(directory: session.directory, testCipher: vault)
+        check(nextSession.trail.last(1, in: nextSession.items) == nil, "restart cannot pull an old item into a series")
+
+        print("Updates")
+        check(Release.newer("v1.10.0", than: "1.9.9"), "numeric version order")
+        for tag in ["v1.1.0", "v1.0.9", "v1.2.0-rc1", "v2..0", "v02.0.0", "main"] {
+            check(!Release.newer(tag, than: "1.1.0"), "reject \(tag)")
+        }
+        let a = tmp.appendingPathComponent("a"), b = tmp.appendingPathComponent("b")
+        try! Data([1]).write(to: a)
+        try! Data([2]).write(to: b)
+        try! Release.swap(a, b)
+        check((try? Data(contentsOf: a)) == Data([2]) && (try? Data(contentsOf: b)) == Data([1]), "atomic exchange retains previous contents")
 
         print(failures == 0 ? "All checks passed" : "\(failures) check(s) failed")
         return failures == 0

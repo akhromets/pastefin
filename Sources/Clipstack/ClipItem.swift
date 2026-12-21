@@ -122,8 +122,15 @@ final class ClipItem: Codable {
     /// Passwords and API tokens: one "word", mixed character classes, or a known token prefix.
     /// Only hides it on screen — it is kept and pastes normally.
     static func looksLikeSecret(_ i: ClipItem) -> Bool {
-        guard i.kind == .text || i.kind == .rich else { return false }
-        let s = i.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        i.isTextual && sensitiveText(i.text)
+    }
+
+    private static let embedded = try! NSRegularExpression(pattern:
+        #"(?:github_pat_|gh[pousr]_|glpat-|sk-|xox[baprs]-|AKIA|AIza|eyJ)[A-Za-z0-9._-]{12,}|(?i:\b(?:bearer\s+|(?:access_token|api[_-]?key|password|client_secret)\s*[:=]\s*["']?)[^\s&"']{6,})|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"#)
+
+    static func sensitiveText(_ text: String) -> Bool {
+        if embedded.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil { return true }
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (8...200).contains(s.count), !s.contains(where: \.isWhitespace) else { return false }
         if tokenPrefixes.contains(where: { s.hasPrefix($0) }) && s.count >= 16 { return true }
         func matches(_ re: String) -> Bool { s.range(of: re, options: .regularExpression) != nil }
@@ -149,7 +156,8 @@ final class ClipItem: Codable {
     /// Every term must match. "@idea" matches only the source app's name.
     func matches(_ terms: [String]) -> Bool {
         if terms.isEmpty { return true }
-        let hay = text + " " + (name ?? "") + " " + (sourceName ?? "") + " " + (ocrText ?? "")
+        let content = isSecret ? "" : text + " " + (ocrText ?? "")
+        let hay = content + " " + (name ?? "") + " " + (sourceName ?? "")
         let opts: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
         return terms.allSatisfy { t in
             if t.hasPrefix("@"), t.count > 1 {

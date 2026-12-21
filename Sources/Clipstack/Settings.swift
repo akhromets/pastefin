@@ -63,6 +63,16 @@ final class Settings {
         set { d.set(newValue, forKey: "doubleCopyPins") }
     }
 
+    var skipSecrets: Bool {
+        get { d.bool(forKey: "skipSecrets") }
+        set { d.set(newValue, forKey: "skipSecrets") }
+    }
+
+    var diskLimitMB: Int {
+        get { d.integer(forKey: "diskLimitMB") }
+        set { d.set(newValue, forKey: "diskLimitMB") }
+    }
+
     var historyLimit: Int {
         get { d.object(forKey: "historyLimit") as? Int ?? 300 }
         set { d.set(newValue, forKey: "historyLimit") }
@@ -77,7 +87,7 @@ final class Settings {
     }
     /// After pasting from history, put back what was on the clipboard before.
     var restoreClipboard: Bool {
-        get { d.object(forKey: "restoreClipboard") as? Bool ?? true }
+        get { d.bool(forKey: "restoreClipboard") }
         set { d.set(newValue, forKey: "restoreClipboard") }
     }
     var ignoredBundleIDs: [String] {

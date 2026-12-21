@@ -1,20 +1,26 @@
 #!/bin/zsh
-# Builds Clipstack.app into ./build. Usage: ./build.sh [--install]
+# Builds Pastefin.app into ./build. Usage: ./build.sh [--install|--release]
 #   --install  copies the app to ~/Applications and launches it.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP=build/Clipstack.app
+APP=build/Pastefin.app
 BUNDLE_ID=dev.local.clipstack
 
+VERSION=$(cat VERSION)
+[[ "$VERSION" =~ '^[0-9]+[.][0-9]+[.][0-9]+$' ]] || exit 1
+mkdir -p .signing
+chmod 700 .signing
+UPDATE_KEY=$(umask 077; swift tools/sign-update.swift)
+
 swift build -c release
-.build/release/Clipstack --selftest
+.build/release/Pastefin --selftest
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Clipstack "$APP/Contents/MacOS/Clipstack"
+cp .build/release/Pastefin "$APP/Contents/MacOS/Pastefin"
 
-if [[ ! -f build/AppIcon.icns ]]; then
+if [[ ! -f build/AppIcon.icns || tools/make-icon.swift -nt build/AppIcon.icns ]]; then
   rm -rf build/AppIcon.iconset
   swiftc -O tools/make-icon.swift -o build/make-icon
   build/make-icon build/AppIcon.iconset
@@ -28,13 +34,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleName</key><string>Clipstack</string>
-  <key>CFBundleDisplayName</key><string>Clipstack</string>
-  <key>CFBundleExecutable</key><string>Clipstack</string>
+  <key>CFBundleName</key><string>Pastefin</string>
+  <key>CFBundleDisplayName</key><string>Pastefin</string>
+  <key>CFBundleExecutable</key><string>Pastefin</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>ClipstackUpdateKey</key><string>$UPDATE_KEY</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
@@ -80,18 +87,20 @@ CNF
 }
 
 sign_stable() {
-  [[ -f "$KC" ]] || make_identity || return 1
-  security unlock-keychain -p "$KC_PW" "$KC" || return 1
-  local hash
-  hash=$(security find-identity -p codesigning "$KC" | awk -v n="\"$CERT_NAME\"" '$0 ~ n {print $2; exit}')
-  [[ -n "$hash" ]] || return 1
-  # codesign only finds identities in the search list: add our keychain for this one call, then restore.
-  local orig=(${(f)"$(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')"})
-  security list-keychains -d user -s "${orig[@]}" "$KC"
-  codesign --force --sign "$hash" --identifier "$BUNDLE_ID" "$APP"
-  local rc=$?
-  security list-keychains -d user -s "${orig[@]}"
-  return $rc
+  local orig=("${(@f)$(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')}")
+  (( ${#orig} )) || return 1
+  {
+    [[ -f "$KC" ]] || make_identity || return 1
+    security unlock-keychain -p "$KC_PW" "$KC" || return 1
+    local hash
+    hash=$(security find-identity -p codesigning "$KC" | awk -v n="\"$CERT_NAME\"" '$0 ~ n {print $2; exit}')
+    [[ -n "$hash" ]] || return 1
+    # codesign only finds identities in the search list: add our keychain for this one call, then restore.
+    security list-keychains -d user -s "${orig[@]}" "$KC"
+    codesign --force --sign "$hash" --identifier "$BUNDLE_ID" "$APP"
+  } always {
+    security list-keychains -d user -s "${orig[@]}"
+  }
 }
 
 if sign_stable; then
@@ -102,11 +111,28 @@ else
 fi
 echo "Built $APP"
 
+if [[ "${1:-}" == "--release" ]]; then
+  archive="build/Pastefin-$VERSION.zip"
+  codesign --verify --strict --deep "$APP"
+  ditto -c -k --keepParent --norsrc "$APP" "$archive"
+  swift tools/sign-update.swift "$archive"
+  "$APP/Contents/MacOS/Pastefin" --verify-update "$archive"
+  ./tools/make-dmg.sh
+  echo "Prepared $archive and $archive.sig"
+fi
+
 if [[ "${1:-}" == "--install" ]]; then
   mkdir -p ~/Applications
-  pkill -x Clipstack 2>/dev/null && sleep 0.5 || true
-  rm -rf ~/Applications/Clipstack.app
+  if pgrep -x Pastefin >/dev/null || pgrep -x Clipstack >/dev/null; then
+    echo "Quit Pastefin from its menu before reinstalling."
+    exit 1
+  fi
+  if [[ -d ~/Applications/Clipstack.app && ! -d ~/Applications/Pastefin.app ]]; then
+    echo "Move the old Clipstack.app out of Applications before installing Pastefin."
+    exit 1
+  fi
+  rm -rf ~/Applications/Pastefin.app
   cp -R "$APP" ~/Applications/
-  open ~/Applications/Clipstack.app
-  echo "Installed to ~/Applications/Clipstack.app and launched"
+  open ~/Applications/Pastefin.app
+  echo "Installed to ~/Applications/Pastefin.app and launched"
 fi

@@ -57,6 +57,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
     private let restore = NSButton(checkboxWithTitle: "Restore my clipboard after pasting", target: nil, action: nil)
     private var accessRow: NSStackView!
     private let login = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
+    private let skipSecrets = NSButton(checkboxWithTitle: "Skip likely passwords and tokens", target: nil, action: nil)
+    private let diskLimit = NSPopUpButton()
     private let limit = NSPopUpButton()
     private let forget = NSPopUpButton()
     private let doubleCopy = NSButton(checkboxWithTitle: "Press ⌘C twice to pin", target: nil, action: nil)
@@ -70,7 +72,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         self.app = app
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        w.title = "Clipstack Settings"
+        w.title = "Pastefin Settings"
         w.isReleasedWhenClosed = false
         super.init(window: w)
         w.delegate = self
@@ -103,6 +105,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         plain.state = Settings.shared.plainByDefault ? .on : .off
         restore.state = Settings.shared.restoreClipboard ? .on : .off
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        skipSecrets.state = Settings.shared.skipSecrets ? .on : .off
+        diskLimit.selectItem(withTag: Settings.shared.diskLimitMB)
         limit.selectItem(withTag: Settings.shared.historyLimit)
         if limit.selectedItem == nil { limit.selectItem(withTag: 300) }
         forget.selectItem(withTag: Settings.shared.forgetAfterDays)
@@ -138,6 +142,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
     @objc private func toggleAutoPaste() { Settings.shared.autoPaste = autoPaste.state == .on; refreshAccess() }
     @objc private func togglePlain() { Settings.shared.plainByDefault = plain.state == .on }
     @objc private func toggleRestore() { Settings.shared.restoreClipboard = restore.state == .on }
+    @objc private func toggleSecrets() { Settings.shared.skipSecrets = skipSecrets.state == .on }
+    @objc private func changeDiskLimit() { Settings.shared.diskLimitMB = diskLimit.selectedTag() }
     @objc private func changeLimit() { Settings.shared.historyLimit = limit.selectedTag() }
     @objc private func changeForget() { Settings.shared.forgetAfterDays = forget.selectedTag(); app.store.forgetOld() }
     @objc private func toggleDoubleCopy() { Settings.shared.doubleCopyPins = doubleCopy.state == .on }
@@ -151,7 +157,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
             login.state = SMAppService.mainApp.status == .enabled ? .on : .off
             let a = NSAlert()
             a.messageText = "Couldn’t change Open at Login"
-            a.informativeText = "Move Clipstack.app to Applications and try again.\n\n\(error.localizedDescription)"
+            a.informativeText = "Move Pastefin.app to Applications and try again.\n\n\(error.localizedDescription)"
             a.runModal()
         }
     }
@@ -231,7 +237,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         plain.target = self; plain.action = #selector(togglePlain)
         plain.toolTip = "⌥↩ in History pastes the other way"
         restore.target = self; restore.action = #selector(toggleRestore)
-        restore.toolTip = "A second after pasting from history, what you copied yourself is back on the clipboard"
+        restore.toolTip = "Off keeps ordinary history picks ready for ⌘V. Hidden items always request restoration after auto-paste."
         login.target = self; login.action = #selector(toggleLogin)
 
         let accessNote = NSTextField(labelWithString: "Auto-paste needs Accessibility access.")
@@ -253,6 +259,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         }
         forget.target = self; forget.action = #selector(changeForget)
         forget.toolTip = "Unpinned items you haven’t copied or pasted for this long go away. Pinned items stay."
+        skipSecrets.target = self; skipSecrets.action = #selector(toggleSecrets)
+        skipSecrets.toolTip = "Applies to new text copies. Existing history and screenshots are kept."
+        for n in [0, 256, 512, 1024, 2048] {
+            diskLimit.addItem(withTitle: n == 0 ? "No disk limit" : "Up to \(n) MB")
+            diskLimit.lastItem?.tag = n
+        }
+        diskLimit.target = self; diskLimit.action = #selector(changeDiskLimit)
+        diskLimit.toolTip = "On the next copy, remove oldest unpinned data above this limit. Pins are excluded."
         doubleCopy.target = self; doubleCopy.action = #selector(toggleDoubleCopy)
         doubleCopy.toolTip = "Copy the same thing twice in a row to keep it pinned"
         let clearBtn = NSButton(title: "Clear History…", target: self, action: #selector(clearHistory))
@@ -300,7 +314,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
             [label("Shortcuts:"), stack([row([historyRecorder, small("history")]),
                                          row([queueRecorder, small("queue")]), hotKeyStatus])],
             [label("Pasting:"), stack([autoPaste, plain, restore, accessRow])],
-            [label("History:"), stack([row([limit, forget]), doubleCopy, clearBtn], spacing: 8)],
+            [label("History:"), stack([row([limit, forget]), skipSecrets, doubleCopy, row([diskLimit, clearBtn])], spacing: 8)],
             [label("Ignore apps:"), appsStack],
             [NSView(), login],
         ])

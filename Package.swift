@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Clipstack",
+    name: "Pastefin",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "Clipstack",
+            name: "Pastefin",
             path: "Sources/Clipstack",
             linkerSettings: [
                 .linkedFramework("AppKit"),

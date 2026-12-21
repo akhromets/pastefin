@@ -1,7 +1,17 @@
 import AppKit
+import CryptoKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let store = HistoryStore()
+    private let updater = Updater()
+    let store: HistoryStore = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CLIPSTACK_SNAPSHOT"] != nil {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            return HistoryStore(directory: dir, testCipher: HistoryCipher(key: SymmetricKey(size: .bits256)))
+        }
+        #endif
+        return HistoryStore()
+    }()
     lazy var monitor = PasteboardMonitor(store: store)
     lazy var paster = Paster(store: store, monitor: monitor)
     lazy var queue = QueueController(paster: paster)
@@ -13,11 +23,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum HK: UInt32 { case history = 1, queue = 2 }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if store.loadFailed {
+            let a = NSAlert()
+            a.messageText = "Pastefin couldn’t open your history"
+            a.informativeText = "Recording has stopped to protect your data. Unlock your login keychain and check storage permissions and free space. Keep the original Clipstack History key and data folder.\n\n" + store.directory.path
+            a.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+        store.onWriteError = {
+            HUD.show("Couldn’t save history", detail: "Check free disk space and folder permissions", duration: 4)
+        }
         installEditMenu()
 
         QueueController.shared = queue
         queue.isPanelKey = { [weak self] in self?.panel.isKey ?? false }
         queue.onChange = { [weak self] in self?.updateStatusIcon() }
+        monitor.onBreak = { [weak self] in
+            if self?.queue.isActive == true {
+                self?.queue.stop()
+                HUD.show("Queue cancelled", detail: "Recording paused or a copy was skipped")
+            }
+        }
+        monitor.onSkippedSecret = { [weak self] in
+            let queued = self?.queue.isActive == true
+            if queued { self?.queue.stop() }
+            HUD.show("Skipped a possible secret", detail: queued ? "Queue cancelled · ⌘V pastes the current copy" : "Still available with ⌘V")
+        }
         monitor.onCapture = { [weak self] item, twice in
             guard let self else { return }
             if twice && Settings.shared.doubleCopyPins {
@@ -34,15 +66,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(forget, forMode: .common)
         // Make older screenshots searchable too (runs in the background, one by one).
         for item in store.items where item.kind == .image && item.ocrText == nil { OCR.process(item, store: store) }
-        monitor.start()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
+        updater.onChange = { [weak self] in self?.updateStatusIcon() }
         updateStatusIcon()
         NotificationCenter.default.addObserver(forName: .historyChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.updateStatusIcon()
+            guard let self else { return }
+            if self.queue.isActive && self.queue.items.dropFirst(self.queue.cursor).contains(where: { queued in
+                !self.store.items.contains(where: { $0 === queued })
+            }) {
+                self.queue.stop()
+                HUD.show("Queue cancelled", detail: "An upcoming item was removed")
+            }
+            self.updateStatusIcon()
         }
 
         #if DEBUG
@@ -52,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 self.panel.debugSnapshots(prefix: snap)
                 self.panel.close()
+                self.panel.shelf.show(Array(self.store.items.prefix(4)), offscreen: true)
+                self.panel.shelf.snapshot(snap + "-shelf.png")
                 // Menu contents as text, settings window as a picture.
                 let m = NSMenu(); self.menuNeedsUpdate(m)
                 print(m.items.map { $0.isSeparatorItem ? "───" : $0.title + ($0.keyEquivalent.isEmpty ? "" : "  [\($0.keyEquivalent)]") }.joined(separator: "\n"))
@@ -63,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         v.cacheDisplay(in: v.bounds, to: rep)
                         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: snap + "-settings.png"))
                     }
+                    try? FileManager.default.removeItem(at: self.store.directory)
                     exit(0)
                 }
             }
@@ -70,26 +112,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #endif
 
+        updater.start()
+        monitor.start()
         registerHotKeys()
         if !Settings.shared.onboarded { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.onboard() } }
     }
 
     #if DEBUG
     /// Sample items for snapshots, written through a private pasteboard: the real clipboard
-    /// (and the real Clipstack recording it) never sees them.
+    /// (and the real Pastefin recording it) never sees them.
     private func seedSamples() {
         let pb = NSPasteboard(name: .init("dev.local.clipstack.seed.\(UUID().uuidString)"))
         defer { pb.releaseGlobally() }
         let samples = ["SELECT * FROM orders WHERE status = 'active';", "docker compose up -d --build",
                        "kubectl get pods -n staging", "ssh deploy@build-01.internal", "git log --oneline -20",
                        "npm run dev -- --port 5173", "Thanks, looks good to me!",
-                       "https://shop.example.com/item?id=7&utm_source=tg", "Qw7!demo_Secret3",
-                       "ghp_Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2", "Meeting moved to Thursday, 3 pm"]
+                       "Qw7!demo_Secret3", "ghp_Zz9Yy8Xx7Ww6Vv5Uu4Tt3Ss2",
+                       "https://studio.example.com", "Mira Chen", "mira@example.com",
+                       "Studio visit · Thursday at 3 pm"]
         for (n, t) in samples.enumerated() {
             pb.clearContents()
             pb.setString(t, forType: .string)
             guard let c = PasteboardMonitor.read(pb, source: nil) else { continue }
-            let it = store.add(c)
+            guard let it = store.add(c) else { continue }
             it.date = Date().addingTimeInterval(TimeInterval(n - samples.count) * 60)
             if n < 7 { store.togglePin(it); it.pinnedAt = Date().addingTimeInterval(TimeInterval(n)) }
             if n == 0 { store.rename(it, to: "SQL: active orders") }
@@ -97,17 +142,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     #endif
 
-    func applicationWillTerminate(_ notification: Notification) { store.saveNow() }
+    func applicationWillTerminate(_ notification: Notification) { store.purgeUndo(); store.saveNow() }
 
     func registerHotKeys() {
         hotKeyOK.history = HotKeys.shared.register(id: HK.history.rawValue, Settings.shared.historyHotKey) { [weak self] in
+            self?.monitor.tick()
             self?.panel.hotKeyPressed()
         }
         hotKeyOK.queue = HotKeys.shared.register(id: HK.queue.rawValue, Settings.shared.queueHotKey) { [weak self] in
             self?.queue.toggle()
         }
         if !hotKeyOK.history || !hotKeyOK.queue {
-            HUD.show("Couldn’t set the shortcut", detail: "Pick another one in Clipstack Settings", duration: 3)
+            HUD.show("Couldn’t set the shortcut", detail: "Pick another one in Pastefin Settings", duration: 3)
         }
     }
 
@@ -118,11 +164,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let symbol: String
         if monitor.isPaused { symbol = "pause.circle" }
         else if queue.isActive { symbol = "list.number" }
+        else if updater.available != nil { symbol = "arrow.down.circle" }
         else { symbol = "list.clipboard" }
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Clipstack")
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Pastefin")
         button.imagePosition = .imageLeading
         button.title = queue.isActive ? " " + queue.statusText : ""
-        button.toolTip = monitor.isPaused ? "Clipstack: recording paused" : "Clipstack"
+        button.toolTip = monitor.isPaused ? "Pastefin: recording paused" : "Pastefin"
     }
 
     /// The menu-bar menu stays short: history lives in its own window, everything else in Settings.
@@ -137,7 +184,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             open.keyEquivalentModifierMask = hk.modifierFlags
         }
         menu.addItem(open)
+        menu.addItem(item(panel.shelf.visible ? "Close Shelf" : "Float Recent Copies", #selector(toggleShelf)))
         if queue.isActive {
+            if queue.remaining > 0 {
+                menu.addItem(item("Skip Next", #selector(skipNext)))
+            }
+            if queue.cursor > 0 {
+                menu.addItem(item("Use Previous Again", #selector(rewindQueue)))
+            }
             menu.addItem(item("Cancel Queue (\(queue.remaining) left)", #selector(toggleQueue)))
         }
         if !Paster.isTrusted && Settings.shared.autoPaste {
@@ -168,7 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let s = item("Settings…", #selector(openSettings))
         s.keyEquivalent = ","
         menu.addItem(s)
-        let quit = item("Quit Clipstack", #selector(quit))
+        updater.addItems(to: menu)
+        let quit = item("Quit Pastefin", #selector(quit))
         quit.keyEquivalent = "q"
         menu.addItem(quit)
     }
@@ -181,6 +236,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Menu actions
 
+    @objc private func skipNext() { queue.skip() }
+    @objc private func rewindQueue() { queue.rewind() }
+    @objc private func toggleShelf() {
+        if panel.shelf.visible { panel.shelf.dismiss() }
+        else {
+            monitor.tick()
+            panel.floatRecent()
+        }
+    }
+
     @objc private func openPanel() { DispatchQueue.main.async { self.panel.show() } }
     @objc private func toggleQueue() { queue.toggle() }
     @objc private func enableAccess() { Paster.requestAccessibility() }
@@ -188,7 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func pauseRecording(_ sender: NSMenuItem) {
         monitor.pause(for: sender.tag == 0 ? nil : TimeInterval(sender.tag))
-        HUD.show("Recording paused", detail: sender.tag == 0 ? "Resume from the Clipstack menu" : sender.title.lowercased())
+        HUD.show("Recording paused", detail: sender.tag == 0 ? "Resume from the Pastefin menu" : sender.title.lowercased())
         updateStatusIcon()
         if sender.tag > 0 {
             let until = monitor.pausedUntil
@@ -233,19 +298,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Settings.shared.onboarded = true
         NSApp.activate()
         let a = NSAlert()
-        a.messageText = "Clipstack lives in the menu bar"
+        a.messageText = "Pastefin lives in the menu bar"
         let hk = Settings.shared.historyHotKey.display
         a.informativeText = """
-        Copy as usual. \(hk) shows everything you copied.
+        Copy as usual. \(hk) shows your history. Likely passwords and tokens are masked by default.
 
-        Press ⌘C twice to keep something. Everything else is forgotten after a week.
+        Press Return to paste, then ⌘V to repeat. Float recent copies to use them in any order across windows.
+
+        Press ⌘C twice to keep something.
         """
         if Paster.isTrusted {
             a.addButton(withTitle: "OK")
             a.runModal()
             return
         }
-        a.informativeText += "\n\nAllow Accessibility so Clipstack can paste for you."
+        a.informativeText += "\n\nAllow Accessibility so Pastefin can paste for you."
         a.addButton(withTitle: "Enable Auto-Paste")
         a.addButton(withTitle: "Later")
         if a.runModal() == .alertFirstButtonReturn { Paster.requestAccessibility() }

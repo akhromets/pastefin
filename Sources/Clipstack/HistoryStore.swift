@@ -15,15 +15,20 @@ struct Capture {
 }
 
 final class HistoryStore {
+    var trail = CopyTrail()
     private(set) var items: [ClipItem] = []
     var limit: Int { max(20, Settings.shared.historyLimit) }
 
     let directory: URL
     private var blobs: URL { directory.appendingPathComponent("blobs", isDirectory: true) }
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
+    private(set) var loadFailed = false
     private var saveTimer: Timer?
 
-    init(directory: URL? = nil) {
+    private var cipher: HistoryCipher?
+    private var encryptedMarker: URL { directory.appendingPathComponent(".encrypted-v1") }
+
+    init(directory: URL? = nil, testCipher: HistoryCipher? = nil) {
         if let d = directory {
             self.directory = d
         } else if let env = ProcessInfo.processInfo.environment["CLIPSTACK_DATA_DIR"], !env.isEmpty {
@@ -34,7 +39,12 @@ final class HistoryStore {
         }
         makePrivateDir(self.directory)
         makePrivateDir(blobs)
-        load()
+        do {
+            try load(testCipher: testCipher)
+        } catch {
+            items = []
+            loadFailed = true
+        }
     }
 
     // MARK: - Queries
@@ -93,7 +103,8 @@ final class HistoryStore {
     }
 
     func data(_ item: ClipItem, _ rep: Representation) -> Data? {
-        try? Data(contentsOf: blobs.appendingPathComponent(item.id.uuidString).appendingPathComponent(rep.file))
+        let url = blobs.appendingPathComponent(item.id.uuidString).appendingPathComponent(rep.file)
+        return try? cipher?.open(Data(contentsOf: url), context: HistoryCipher.blob(item.id, rep.file))
     }
 
     /// Full plain text (not truncated), if the item has any.
@@ -120,24 +131,35 @@ final class HistoryStore {
     // MARK: - Mutations
 
     @discardableResult
-    func add(_ c: Capture) -> ClipItem {
-        if let existing = items.first(where: { $0.hash == c.hash }) {
-            // Same content again: refresh its formats and source, move it to the top. No duplicates.
-            deleteBlobs(existing)
-            existing.date = Date()
-            existing.sourceBundleID = c.source?.bundleIdentifier ?? existing.sourceBundleID
-            existing.sourceName = c.source?.localizedName ?? existing.sourceName
-            existing.reps = writeBlobs(existing.id, c.items)
-            moveToFront(existing)
-            changed()
-            return existing
+    func add(_ c: Capture) -> ClipItem? {
+        let existing = items.first { $0.hash == c.hash }
+        let item = existing ?? ClipItem(kind: c.kind, fullText: c.text, hash: c.hash, source: c.source)
+        if existing == nil, let s = c.imageSize {
+            item.imageWidth = Double(s.width); item.imageHeight = Double(s.height)
         }
-        let item = ClipItem(kind: c.kind, fullText: c.text, hash: c.hash, source: c.source)
-        if let s = c.imageSize { item.imageWidth = Double(s.width); item.imageHeight = Double(s.height) }
-        item.reps = writeBlobs(item.id, c.items)
-        items.insert(item, at: 0)
-        enforceLimit()
-        changed()
+        let before = items
+        let old = (item.date, item.sourceBundleID, item.sourceName, item.reps, item.kind)
+        guard let reps = writeBlobs(item.id, c.items) else {
+            if existing == nil { deleteBlobs(item) }
+            return nil
+        }
+        item.date = Date()
+        item.kind = c.kind
+        item.sourceBundleID = c.source?.bundleIdentifier ?? item.sourceBundleID
+        item.sourceName = c.source?.localizedName ?? item.sourceName
+        item.reps = reps
+        moveToFront(item)
+        let drop = overLimit(bytes: Settings.shared.diskLimitMB * 1024 * 1024)
+        items.removeAll { i in drop.contains { $0 === i } }
+        guard saveNow() else {
+            items = before
+            (item.date, item.sourceBundleID, item.sourceName, item.reps, item.kind) = old
+            if existing == nil { deleteBlobs(item) } else { discard(item.id, reps) }
+            return nil
+        }
+        discard(item.id, old.3)
+        for stale in drop { deleteBlobs(stale) }
+        notify()
         return item
     }
 
@@ -154,9 +176,11 @@ final class HistoryStore {
         guard let span = interval ?? (days > 0 ? TimeInterval(days) * 86_400 : nil) else { return 0 }
         let old = items.filter { !$0.pinned && max($0.date, $0.usedAt ?? .distantPast) < now.addingTimeInterval(-span) }
         guard !old.isEmpty else { return 0 }
-        for o in old { deleteBlobs(o) }
+        let before = items
         items.removeAll { i in old.contains { $0 === i } }
-        changed()
+        guard saveNow() else { items = before; return 0 }
+        for o in old { deleteBlobs(o) }
+        notify()
         return old.count
     }
 
@@ -211,18 +235,29 @@ final class HistoryStore {
     }
 
     /// Replaces the content with plain text you edited. Formatting is dropped.
-    func updateText(_ item: ClipItem, _ s: String) {
-        deleteBlobs(item)
-        item.reps = writeBlobs(item.id, [[(NSPasteboard.PasteboardType.string.rawValue, Data(s.utf8))]])
+    @discardableResult
+    func updateText(_ item: ClipItem, _ s: String) -> Bool {
+        guard items.contains(where: { $0 === item }) else { onWriteError?(); return false }
+        let old = (item.reps, item.text, item.textLength, item.lineCount, item.hash, item.kind, item.secret)
+        guard let reps = writeBlobs(item.id, [[(NSPasteboard.PasteboardType.string.rawValue, Data(s.utf8))]]) else { return false }
+        item.reps = reps
         item.setText(s)
         item.hash = Hashing.text(s)
+        if item.secret == false { item.secret = nil }
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.contains(where: \.isWhitespace), let u = URL(string: t), let sc = u.scheme, ["http", "https"].contains(sc.lowercased()) {
+        if !t.contains(where: \.isWhitespace), let sc = URL(string: t)?.scheme, ["http", "https"].contains(sc.lowercased()) {
             item.kind = .link
         } else {
             item.kind = .text
         }
-        changed()
+        guard saveNow() else {
+            (item.reps, item.text, item.textLength, item.lineCount, item.hash, item.kind, item.secret) = old
+            discard(item.id, reps)
+            return false
+        }
+        discard(item.id, old.0)
+        notify()
+        return true
     }
 
     func imageData(_ item: ClipItem) -> Data? {
@@ -235,13 +270,15 @@ final class HistoryStore {
 
     func remove(_ item: ClipItem) { remove([item]) }
 
-    /// Deletes, but keeps the last deletion for Undo. Its files stay on disk until the next deletion;
+    /// Deletes, but keeps the last deletion for Undo. Its files stay on disk until Undo expires;
     /// if the app quits first, the next launch cleans them up as orphans.
     func remove(_ list: [ClipItem]) {
         purgeUndo()
+        let before = items
         undoStash = list.compactMap { i in items.firstIndex { $0 === i }.map { (i, $0) } }.sorted { $0.1 < $1.1 }
         items.removeAll { i in list.contains { $0 === i } }
-        changed()
+        guard saveNow() else { items = before; undoStash = []; return }
+        notify()
     }
 
     var canUndoRemove: Bool { !undoStash.isEmpty }
@@ -250,23 +287,27 @@ final class HistoryStore {
     @discardableResult
     func undoRemove() -> [ClipItem] {
         guard !undoStash.isEmpty else { return [] }
+        let before = items
         for (item, index) in undoStash { items.insert(item, at: min(index, items.count)) }
+        guard saveNow() else { items = before; return [] }
         let back = undoStash.map(\.0)
         undoStash = []
-        changed()
+        notify()
         return back
     }
 
-    private func purgeUndo() {
+    func purgeUndo() {
         for (item, _) in undoStash { deleteBlobs(item) }
         undoStash = []
     }
 
     func clear(keepPinned: Bool = true) {
         purgeUndo()
-        for i in items where !(keepPinned && i.pinned) { deleteBlobs(i) }
+        let before = items
         items.removeAll { !(keepPinned && $0.pinned) }
-        changed()
+        guard saveNow() else { items = before; return }
+        for i in before where !(keepPinned && i.pinned) { deleteBlobs(i) }
+        notify()
     }
 
     // MARK: - Internals
@@ -278,32 +319,55 @@ final class HistoryStore {
         items.insert(item, at: 0)
     }
 
-    private func enforceLimit() {
-        var unpinned = 0
-        var drop: [ClipItem] = []
-        for i in items where !i.pinned {
-            unpinned += 1
-            if unpinned > limit { drop.append(i) }
+    func overLimit(bytes: Int) -> [ClipItem] {
+        var count = 0, size = 0
+        return items.filter { item in
+            guard !item.pinned else { return false }
+            count += 1
+            size += item.reps.reduce(0) { $0 + $1.size }
+            return count > limit || (bytes > 0 && size > bytes)
         }
-        for d in drop { deleteBlobs(d) }
-        items.removeAll { d in drop.contains { $0 === d } }
+    }
+
+    private func notify() {
+        trail.reconcile(items)
+        NotificationCenter.default.post(name: .historyChanged, object: self)
     }
 
     private func changed() {
-        NotificationCenter.default.post(name: .historyChanged, object: self)
+        notify()
         scheduleSave()
     }
 
-    private func writeBlobs(_ id: UUID, _ pbItems: [[(type: String, data: Data)]]) -> [Representation] {
+    var onWriteError: (() -> Void)?
+
+    private func discard(_ id: UUID, _ reps: [Representation]) {
+        let dir = blobs.appendingPathComponent(id.uuidString)
+        for rep in reps { try? FileManager.default.removeItem(at: dir.appendingPathComponent(rep.file)) }
+    }
+
+    // Each generation gets fresh names. The index is the commit point for the entire set.
+
+    private func writeBlobs(_ id: UUID, _ pbItems: [[(type: String, data: Data)]]) -> [Representation]? {
         let dir = blobs.appendingPathComponent(id.uuidString, isDirectory: true)
         makePrivateDir(dir)
+        guard let cipher, !loadFailed else { return nil }
+        let generation = UUID().uuidString
         var reps: [Representation] = []
         for (i, entries) in pbItems.enumerated() {
             for (j, e) in entries.enumerated() {
-                let name = "\(i)-\(j).bin"
+                let name = "\(generation)-\(i)-\(j).bin"
                 let url = dir.appendingPathComponent(name)
-                if FileManager.default.createFile(atPath: url.path, contents: e.data, attributes: [.posixPermissions: 0o600]) {
+                do {
+                    let sealed = try cipher.seal(e.data, context: HistoryCipher.blob(id, name))
+                    try sealed.write(to: url, options: .withoutOverwriting)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
                     reps.append(Representation(item: i, type: e.type, file: name, size: e.data.count))
+                } catch {
+                    try? FileManager.default.removeItem(at: url)
+                    discard(id, reps)
+                    onWriteError?()
+                    return nil
                 }
             }
         }
@@ -319,24 +383,103 @@ final class HistoryStore {
                                                  attributes: [.posixPermissions: 0o700])
     }
 
-    private func load() {
-        guard let d = try? Data(contentsOf: indexURL) else { return }
+    private func load(testCipher: HistoryCipher?) throws {
+        let fm = FileManager.default
+        guard try blobs.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+            throw HistoryCipher.Failure.invalidFile
+        }
+        let marked = fm.fileExists(atPath: encryptedMarker.path)
+        let raw: Data
+        do { raw = try Data(contentsOf: indexURL) }
+        catch CocoaError.fileReadNoSuchFile {
+            guard !marked, try fm.contentsOfDirectory(atPath: blobs.path).isEmpty else {
+                throw HistoryCipher.Failure.invalidFile
+            }
+            raw = Data("[]".utf8)
+        }
+        let encrypted = HistoryCipher.encrypted(raw)
+        guard !marked || encrypted else { throw HistoryCipher.Failure.invalidFile }
+        let vault = try testCipher ?? HistoryCipher.keychain(create: !encrypted)
+        cipher = vault
+        let json = encrypted ? try vault.open(raw, context: "index") : raw
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        guard let decoded = try? dec.decode([ClipItem].self, from: d) else {
-            // Never lose history to a format problem: keep the unreadable file aside and touch nothing else.
-            let backup = directory.appendingPathComponent("index.unreadable-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.copyItem(at: indexURL, to: backup)
-            return
+        items = try dec.decode([ClipItem].self, from: json)
+        guard Set(items.map(\.id)).count == items.count else { throw HistoryCipher.Failure.invalidFile }
+        if !encrypted { try migrate(vault) }
+        if !marked { try Data().write(to: encryptedMarker, options: .atomic) }
+        try cleanup()
+    }
+
+    /// Stage verified ciphertext under fresh names. The atomic index replacement
+    /// commits the whole migration. A crash before it leaves every original intact.
+    private func migrate(_ vault: HistoryCipher) throws {
+        var staged: [URL] = []
+        var committed = false
+        defer { if !committed { for file in staged { try? FileManager.default.removeItem(at: file) } } }
+        for item in items {
+            let dir = blobs.appendingPathComponent(item.id.uuidString)
+            guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                throw HistoryCipher.Failure.invalidFile
+            }
+            item.reps = try item.reps.map { rep in
+                guard rep.file.hasSuffix(".bin"), !rep.file.contains("/") else { throw HistoryCipher.Failure.invalidFile }
+                let old = dir.appendingPathComponent(rep.file)
+                guard try old.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw HistoryCipher.Failure.invalidFile
+                }
+                let data = try Data(contentsOf: old)
+                guard data.count == rep.size else { throw HistoryCipher.Failure.invalidFile }
+                let name = UUID().uuidString + ".bin"
+                let new = dir.appendingPathComponent(name)
+                let context = HistoryCipher.blob(item.id, name)
+                try vault.seal(data, context: context).write(to: new, options: .withoutOverwriting)
+                staged.append(new)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: new.path)
+                guard try vault.open(Data(contentsOf: new), context: context) == data else {
+                    throw HistoryCipher.Failure.invalidFile
+                }
+                return Representation(item: rep.item, type: rep.type, file: name, size: rep.size)
+            }
         }
-        items = decoded
-        // Drop entries whose blobs vanished, and blobs nobody refers to (e.g. after a crash).
-        items.removeAll { item in
-            !FileManager.default.fileExists(atPath: blobs.appendingPathComponent(item.id.uuidString).path)
+        guard saveNow() else { throw HistoryCipher.Failure.invalidFile }
+        committed = true
+    }
+
+    private func cleanup() throws {
+        // Reclaim superseded generations left by a crash between index commit and cleanup.
+        for item in items {
+            let dir = blobs.appendingPathComponent(item.id.uuidString)
+            guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                throw HistoryCipher.Failure.invalidFile
+            }
+            let live = Set(item.reps.map(\.file))
+            for file in try FileManager.default.contentsOfDirectory(atPath: dir.path)
+                where file.hasSuffix(".bin") && !live.contains(file) {
+                try FileManager.default.removeItem(at: dir.appendingPathComponent(file))
+            }
         }
         let known = Set(items.map(\.id.uuidString))
-        for dir in (try? FileManager.default.contentsOfDirectory(atPath: blobs.path)) ?? [] where !known.contains(dir) {
-            try? FileManager.default.removeItem(at: blobs.appendingPathComponent(dir))
+        for dir in try FileManager.default.contentsOfDirectory(atPath: blobs.path) where UUID(uuidString: dir) != nil && !known.contains(dir) {
+            try FileManager.default.removeItem(at: blobs.appendingPathComponent(dir))
+        }
+    }
+
+    /// Read-only integrity check for installations and restores. Never log clipboard data.
+    static func verifyHistory() throws {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let root = base.appendingPathComponent("Clipstack")
+        let vault = try HistoryCipher.keychain(create: false)
+        let index = try vault.open(Data(contentsOf: root.appendingPathComponent("index.json")), context: "index")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for item in try decoder.decode([ClipItem].self, from: index) {
+            let dir = root.appendingPathComponent("blobs/\(item.id)")
+            for rep in item.reps {
+                let sealed = try Data(contentsOf: dir.appendingPathComponent(rep.file))
+                let bytes = try vault.open(sealed, context: HistoryCipher.blob(item.id, rep.file))
+                guard bytes.count == rep.size else { throw HistoryCipher.Failure.invalidFile }
+            }
         }
     }
 
@@ -348,13 +491,21 @@ final class HistoryStore {
         saveTimer = t
     }
 
-    func saveNow() {
+    @discardableResult
+    func saveNow() -> Bool {
+        guard !loadFailed, let cipher else { return false }
         saveTimer?.invalidate()
         saveTimer = nil
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
-        guard let d = try? enc.encode(items) else { return }
-        try? d.write(to: indexURL, options: .atomic)
+        do {
+            let sealed = try cipher.seal(enc.encode(items), context: "index")
+            try sealed.write(to: indexURL, options: .atomic)
+        } catch {
+            onWriteError?()
+            return false
+        }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: indexURL.path)
+        return true
     }
 }
