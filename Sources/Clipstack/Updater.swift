@@ -23,6 +23,7 @@ enum Release {
         init(_ message: String) { errorDescription = message }
     }
 
+    #if !STORE
     private static func run(_ path: String, _ args: [String], environment: [String: String] = ProcessInfo.processInfo.environment, failure: String) throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
@@ -40,6 +41,56 @@ enum Release {
         return data
     }
 
+    #if PUBLIC_RELEASE
+    // Only called from a worker queue or the command-line check. Do not use
+    // shared cookies, credential storage, GitHub CLI or the user's login.
+    private final class Response: @unchecked Sendable {
+        let done = DispatchSemaphore(value: 0)
+        var result: Result<Data, Error> = .failure(Failure("GitHub did not respond."))
+    }
+
+    private static func fetch(_ path: String) throws -> Data {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCredentialStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForResource = 120
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let response = Response()
+        session.dataTask(with: URL(string: path)!) { data, reply, error in
+            defer { response.done.signal() }
+            if let error { response.result = .failure(error); return }
+            guard let http = reply as? HTTPURLResponse, http.statusCode == 200,
+                  http.url?.scheme == "https", let data else {
+                response.result = .failure(Failure("Couldn’t fetch a public release from GitHub."))
+                return
+            }
+            response.result = .success(data)
+        }.resume()
+        response.done.wait()
+        return try response.result.get()
+    }
+
+    static func publicVersion(_ data: Data, installed: String) throws -> String? {
+        struct Entry: Decodable { let tag_name: String; let draft: Bool; let prerelease: Bool }
+        return try JSONDecoder().decode([Entry].self, from: data)
+            .filter { !$0.draft && !$0.prerelease && newer($0.tag_name, than: installed) }
+            .map(\.tag_name).max { newer($1, than: String($0.dropFirst())) }
+    }
+
+    static func latest() throws -> String? {
+        try publicVersion(fetch("https://api.github.com/repos/\(repository)/releases?per_page=100"), installed: current)
+    }
+
+    static func download(_ version: String, into folder: URL) throws -> URL {
+        let name = "Pastefin-\(version).zip"
+        for file in [name + ".sig", name] {
+            let data = try fetch("https://github.com/\(repository)/releases/download/v\(version)/\(file)")
+            try data.write(to: folder.appendingPathComponent(file), options: .withoutOverwriting)
+        }
+        return try verify(folder.appendingPathComponent(name), version: version, into: folder)
+    }
+    #else
     private static func cliPath() throws -> String {
         guard let path = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first(where: FileManager.default.isExecutableFile) else {
             throw Failure("Install GitHub CLI with Homebrew and run gh auth login.")
@@ -97,6 +148,8 @@ enum Release {
         return try verify(folder.appendingPathComponent(name), version: version, into: folder)
     }
 
+    #endif
+
     static func verify(_ archive: URL, version: String, into folder: URL) throws -> URL {
         let key = try Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded: publicKey) ?? Data())
         let signature = try Data(contentsOf: archive.appendingPathExtension("sig"))
@@ -115,6 +168,7 @@ enum Release {
         return candidate
     }
 
+    #endif
     static func swap(_ a: URL, _ b: URL) throws {
         guard renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0 else {
             throw Failure("Could not exchange the apps. Check write access to your Applications folder.")
@@ -122,6 +176,14 @@ enum Release {
     }
 }
 
+#if STORE
+final class Updater {
+    var onChange: () -> Void = {}
+    let available: String? = nil
+    func start() {}
+    func addItems(to menu: NSMenu) {}
+}
+#else
 final class Updater: NSObject {
     var onChange: () -> Void = {}
     private var busy: String? { didSet { onChange() } }
@@ -231,3 +293,4 @@ final class Updater: NSObject {
         }
     }
 }
+#endif

@@ -166,6 +166,7 @@ final class QueueController {
         if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
     }
 
+    #if !STORE
     private func installTap() -> Bool {
         pasteKey = KeyNames.pasteKeyCode
         if tap != nil { return true }
@@ -180,6 +181,9 @@ final class QueueController {
         return true
     }
 
+    #else
+    private func installTap() -> Bool { false }
+    #endif
     private func removeTap() {
         guard !isActive else { return }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }

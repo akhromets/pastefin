@@ -2,6 +2,10 @@
 
 [Back to Pastefin](../README.md)
 
+## First launch
+
+Version 1.4.0 records on launch. In 2.0, choose **Start Clipboard History** to save future copies. **Not Now** keeps capture off, including after a restart. You can start later from the menu bar. The Store preview uses manual ⌘V. Automatic paste, sequences and GitHub updates below apply to direct builds.
+
 ## The history window
 
 **⇧⌘V** opens a single list on the monitor you're working on (the one with the active window, not the mouse):
@@ -123,7 +127,7 @@ Open **Settings…** from the Pastefin menu in the menu bar.
 - **History** controls storage limits and expiration. Clearing history keeps pinned items.
 - **Privacy** controls which new copies Pastefin skips. Use **+** to ignore an app and **−** to resume recording from it.
 
-- **Updates** selects a saved GitHub CLI login for private release checks and downloads. The default follows the active account. Pick a specific login to keep Pastefin independent of account switches in Terminal. Click **Test Access** to check repository access. Only the login name is saved by Pastefin.
+- **Updates** (private builds only) selects a saved GitHub CLI login for private release checks and downloads. The default follows the active account. Pick a specific login to keep Pastefin independent of account switches in Terminal. Click **Test Access** to check repository access. Only the login name is saved by Pastefin.
 
 <img src="updates.png" width="540" alt="Update account and Test Access in Settings">
 

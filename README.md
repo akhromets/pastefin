@@ -7,6 +7,7 @@
   A floating shelf and encrypted clipboard history for macOS.
 </p>
 <p align="center">
+  <a href="https://akhromets.github.io/pastefin/">Website &amp; demo</a> ·
   <a href="#install">Install</a> ·
   <a href="docs/GUIDE.md">User guide</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -17,6 +18,8 @@
 <p align="center">
   <img src="docs/shelf.png" width="324" alt="Pastefin shelf with an appointment, an email address, a name and a link">
 </p>
+
+**2.0 in development** · [MIT](LICENSE) · [Contributing](CONTRIBUTING.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
 
 ## Copy once, use it again
 
@@ -48,19 +51,23 @@ The last nine captured events live in memory for this session. A → B → A sta
 
 ## Install
 
-**macOS 14+** · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
+**macOS 14+** · [Download 1.4.0 DMG](https://github.com/akhromets/pastefin/releases/download/v1.4.0/Pastefin-1.4.0.dmg) · [GitHub Releases](https://github.com/akhromets/pastefin/releases)
 
 **Upgrading from Clipstack** — quit the old app and move its bundle out of Applications before installing Pastefin. Keep the original data folder and the **Clipstack History** key. macOS may request access to that key again. Use the DMG or build from source for the first renamed version. Older updaters look for Clipstack archives.
 
-**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. Private builds are locally signed without Apple notarization. macOS may block a downloaded copy.
+**From a release** — open `Pastefin-x.y.z.dmg`, drag Pastefin into Applications and eject the disk image. Use `~/Applications` if the system folder is read-only for your account. Keep just one installed copy. Starting with 1.4, release builds support Apple silicon and Intel Macs. The 1.4.0 release is locally signed without Apple notarization. macOS may block a downloaded copy.
 
-**From source** — install the Xcode Command Line Tools with Swift 5.9 or later. From a checkout of this private repository, run
+**From source** — install the Xcode Command Line Tools with Swift 5.9 or later. For a local build with private-channel updates, run
 
 ```sh
 ./build.sh --install
 ```
 
 The script runs the self-tests, signs the app locally, installs it in `~/Applications` and launches it. Quit any running copy before reinstalling.
+
+**Version 1.4.0** starts recording on launch and uses GitHub CLI for update checks.
+
+**Version 2.0 (in development)** — choose **Start Clipboard History** to record new copies. **Not Now** keeps recording off across launches. To start later, use the menu bar.
 
 Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security → Accessibility**. Enable Pastefin there for automatic paste and queues. Without permission, choose an item and press <kbd>⌘V</kbd> yourself.
 
@@ -88,13 +95,17 @@ Choose **Enable Auto-Paste** to open **System Settings → Privacy & Security �
 - Encryption protects stored content. Text can still appear in the system clipboard, an editor or the destination app. Use **Pause Recording** before copying anything you want to keep out of history.
 - Pastefin skips concealed and transient clipboard types. **Settings → Privacy → Ignored Apps** uses the foreground app at capture time, so a fast app switch can affect attribution.
 - The defaults keep up to 300 unpinned entries and expire them after seven days without use. Optionally set a storage limit for unpinned clipboard data in **Settings → History**. Pins survive **Clear History**. Delete them individually.
-- Clipboard contents stay on your Mac. Update checks contact GitHub through your local GitHub CLI. Daily checks are off by default.
+- Clipboard contents stay on your Mac. Direct builds contact GitHub for updates. Daily checks are off by default.
 
 ## Updates
 
 Choose **Check for Updates…** in the menu bar, or enable **Check Daily for Updates**. A newer stable GitHub release appears as **Update to v…**. Choose **Install and Restart** to download and verify it.
 
-**Using several GitHub accounts?** Open **Settings → Updates**, select a login with access to `akhromets/pastefin` and choose **Test Access**. This applies to checks and downloads. Your terminal keeps its active account. If the account is missing, run `gh auth login --hostname github.com` in Terminal, then click **Reload Accounts**. Signing in through GitHub CLI can change its active login. Use `gh auth switch` to switch the terminal back if needed.
+**Public channel** — run `./build.sh --public` to build `build/public/Pastefin.app` without GitHub CLI or signing secrets. It reads public GitHub releases and verifies update archives with the project’s pinned public key. This channel requires a publicly accessible release feed. The local preview is ad hoc signed.
+
+**Mac App Store preview** — run `./build.sh --store` for a sandboxed build with manual ⌘V and no external updater. See [tested workflows](docs/SANDBOX.md).
+
+**Private channel only** — using several GitHub accounts? Open **Settings → Updates**, select a login with access to `akhromets/pastefin` and choose **Test Access**. This applies to checks and downloads. Your terminal keeps its active account. If the account is missing, run `gh auth login --hostname github.com` in Terminal, then click **Reload Accounts**. Signing in through GitHub CLI can change its active login. Use `gh auth switch` to switch the terminal back if needed.
 
 Private releases require an up-to-date Homebrew installation of `gh`, signed in with access to this repository. The release must be built for your Mac and signed with the release key trusted by your installation. A new checkout generates its own key. Keep `.signing/` private and backed up.
 
@@ -110,7 +121,7 @@ swift build
 .build/debug/Pastefin --selftest
 ```
 
-Tests use a private pasteboard, temporary history and an in-memory key. Set `CLIPSTACK_DATA_DIR` to isolate history during development. A normal app launch still watches the system clipboard.
+Tests use a private pasteboard, temporary history and an in-memory key. Set `CLIPSTACK_DATA_DIR` to isolate history during development. A normal app launch monitors the system clipboard after consent.
 
 Version 1.2 and later migrate earlier history on first launch. Keep your original Keychain item and the **entire** data folder together for recovery. Copies of plaintext history in older backups are unaffected. Earlier builds cannot read the encrypted format.
 

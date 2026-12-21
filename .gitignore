@@ -4,3 +4,17 @@ build/
 
 # Local assistant notes and experiments
 /.codex-local/
+
+# Developer and distribution material
+.DS_Store
+.swiftpm/
+.env
+.env.*
+*.p12
+*.pem
+*.key
+*.keychain-db
+*.provisionprofile
+*.mobileprovision
+*.dmg
+*.xcarchive/

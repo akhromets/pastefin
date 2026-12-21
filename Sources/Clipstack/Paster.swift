@@ -33,7 +33,11 @@ final class Paster {
         self.monitor = monitor
     }
 
+    #if !STORE
     static var isTrusted: Bool { AXIsProcessTrusted() }
+    #else
+    static var isTrusted: Bool { false }
+    #endif
     var canAutoPaste: Bool { monitor.pb == .general && Settings.shared.autoPaste && Self.isTrusted }
     private var pendingRestore: (change: Int, items: [NSPasteboardItem])?
 
@@ -151,6 +155,7 @@ final class Paster {
         }
     }
 
+    #if !STORE
     private static func pressCommandV(to pid: pid_t) {
         // A private event source: modifiers the user still holds (e.g. ⌘ from ⌘1) don't leak in.
         let src = CGEventSource(stateID: .privateState)
@@ -170,4 +175,9 @@ final class Paster {
             NSWorkspace.shared.open(url)
         }
     }
+    #else
+    private static func pressCommandV(to pid: pid_t) {}
+    static func requestAccessibility() {}
+    #endif
+
 }

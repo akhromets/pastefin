@@ -71,7 +71,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     /// Ignored apps that are installed on this Mac. Others stay in the list silently, in case they're installed later.
     private var shownApps: [(id: String, url: URL)] = []
     private var sections: [NSView] = []
+    #if !STORE && !PUBLIC_RELEASE
     private let names = ["General", "History", "Privacy", "Updates"]
+    #else
+    private let names = ["General", "History", "Privacy"]
+    #endif
     private let symbols = ["gearshape", "clock.arrow.circlepath", "hand.raised", "arrow.triangle.2.circlepath"]
     private let account = NSPopUpButton()
     private let result = NSTextField(wrappingLabelWithString: "")
@@ -222,6 +226,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
     #endif
 
+    #if !STORE && !PUBLIC_RELEASE
     private func populateAccounts(_ logins: [String]) {
         account.removeAllItems()
         account.addItem(withTitle: "Active GitHub CLI Account")
@@ -278,6 +283,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         }
     }
 
+    #else
+    private func loadAccounts() {}
+    #endif
     // MARK: - Actions
 
     @objc private func toggleAutoPaste() { Settings.shared.autoPaste = autoPaste.state == .on; refreshAccess() }
@@ -288,6 +296,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     @objc private func changeLimit() { Settings.shared.historyLimit = limit.selectedTag() }
     @objc private func changeForget() { Settings.shared.forgetAfterDays = forget.selectedTag(); app.store.forgetOld() }
     @objc private func toggleDoubleCopy() { Settings.shared.doubleCopyPins = doubleCopy.state == .on }
+    @objc private func privacyPolicy() {
+        guard let url = Bundle.main.url(forResource: "PRIVACY", withExtension: "md"),
+              let body = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Pastefin Privacy Policy"
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 310)
+        let view = scroll.documentView as! NSTextView
+        view.isEditable = false
+        view.textContainerInset = NSSize(width: 10, height: 10)
+        view.font = .systemFont(ofSize: 13)
+        view.string = body
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Done")
+        alert.runModal()
+    }
+
     @objc private func openAccess() { Paster.requestAccessibility() }
     @objc private func clearHistory() { app.clearHistory() }
 
@@ -489,6 +514,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             base.embed(body, x: 26, y: 22)
             return base
         }
+    #if !STORE
         let general = page([
             group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
             group("Keyboard Shortcuts", [row("Open history", historyRecorder), row("Start or stop a paste queue", queueRecorder), hotKeyStatus]),
@@ -496,20 +522,31 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
                               row("Paste text without formatting", plain), row("Restore the clipboard after pasting", restore),
                               text("Leave this off to paste the same item again with ⌘V.", note: true)])
         ])
+    #else
+        let general = page([
+            group("Startup & Pinning", [row("Open at login", login), row("Pin an item by copying it twice", doubleCopy)]),
+            group("Keyboard Shortcuts", [row("Open history", historyRecorder), hotKeyStatus]),
+            group("Pasting", [status, row("Paste text without formatting", plain)])
+        ])
+    #endif
         let history = page([
             group("Storage", [row("History size", limit), row("Remove unused items", forget), row("Disk space", diskLimit),
                               text("Pinned items are exempt from these limits.", note: true)]),
             group("Clear History", [row("Remove all unpinned items", clearBtn),
                                     text("Pinned items stay available. You can’t undo this action.", note: true)])
         ])
+        let policy = NSButton(title: "Privacy Policy…", target: self, action: #selector(privacyPolicy))
+        policy.isHidden = Bundle.main.url(forResource: "PRIVACY", withExtension: "md") == nil
         let privacy = page([
             group("Sensitive Content", [row("Skip likely passwords and tokens", skipSecrets),
                                         text("When off, detected secrets are saved and masked in history.", note: true),
                                         text("Items marked as concealed by other apps are always skipped.", note: true)]),
             group("Ignored Apps", [text("Pastefin skips new copies from these apps.", note: true), scroll,
                                    NSStackView(views: [plusMinus, NSView()])]),
-            text("History is encrypted on this Mac. The key is stored in Keychain.", note: true)
+            text("History is encrypted on this Mac. The key is stored in Keychain.", note: true), policy
         ])
+        sections = [general, history, privacy]
+    #if !STORE && !PUBLIC_RELEASE
         populateAccounts([])
         account.target = self
         account.action = #selector(chooseAccount)
@@ -529,7 +566,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
                 result, NSStackView(views: [reload, NSView(), testAccess])]),
             text("Missing an account? Run gh auth login in Terminal, then reload.", note: true)
         ])
-        sections = [general, history, privacy, updates]
+        sections.append(updates)
+    #endif
         let toolbar = NSToolbar(identifier: "PastefinSettings")
         toolbar.delegate = self
         toolbar.displayMode = .iconAndLabel

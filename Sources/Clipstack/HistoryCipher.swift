@@ -10,10 +10,16 @@ struct HistoryCipher {
 
     init(key: SymmetricKey) { self.key = key }
 
-    static func keychain(create: Bool) throws -> Self {
+    #if STORE
+    private static let service = (Bundle.main.bundleIdentifier ?? "com.akhromets.Pastefin.Unbundled") + ".history"
+    #else
+    private static let service = "dev.local.clipstack.history"
+    #endif
+
+    static func keychain(create: Bool, service: String = HistoryCipher.service) throws -> Self {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "dev.local.clipstack.history",
+            kSecAttrService as String: service,
             kSecAttrAccount as String: "history-v1"
         ]
         var lookup = query
@@ -28,7 +34,7 @@ struct HistoryCipher {
             let added = SecItemAdd(entry as CFDictionary, nil)
             guard added == errSecSuccess || added == errSecDuplicateItem else { throw Failure.keychain(added) }
             // Confirm the persisted key is readable before attempting migration.
-            return try keychain(create: false)
+            return try keychain(create: false, service: service)
         }
         guard status == errSecSuccess else { throw Failure.keychain(status) }
         guard let bytes = result as? Data, bytes.count == 32 else { throw Failure.invalidKey }

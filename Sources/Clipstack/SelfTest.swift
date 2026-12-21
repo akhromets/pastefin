@@ -321,6 +321,13 @@ enum SelfTest {
         func recent(_ count: Int) -> [String]? {
             session.trail.last(count, in: session.items)?.map(\.text)
         }
+        monitor.setConsent(false)
+        capture("before consent")
+        monitor.resume()
+        capture("after resume without consent")
+        monitor.setConsent(true)
+        monitor.tick()
+        check(session.items.isEmpty, "no capture or backfill before consent")
         for s in ["A", "B", "A"] { capture(s) }
         check(recent(3) == ["A","B","A"] && session.items.count == 2, "repeat without duplicate rows")
         for s in ["X","A","B","A"] { capture(s) }
@@ -356,6 +363,16 @@ enum SelfTest {
         check(nextSession.trail.last(1, in: nextSession.items) == nil, "restart cannot pull an old item into a series")
 
         print("Updates")
+        #if PUBLIC_RELEASE && !STORE
+        let feed = Data("""
+        [{"tag_name":"v8.0.0","draft":true,"prerelease":false},
+         {"tag_name":"v9.0.0","draft":false,"prerelease":true},
+         {"tag_name":"v2.10.0","draft":false,"prerelease":false},
+         {"tag_name":"v2.9.0","draft":false,"prerelease":false}]
+        """.utf8)
+        check((try? Release.publicVersion(feed, installed: "2.0.0")) == "v2.10.0", "latest stable public version")
+        check(try! Release.publicVersion(feed, installed: "2.10.0") == nil, "no public downgrade")
+        #endif
         check(Release.newer("v1.10.0", than: "1.9.9"), "numeric version order")
         for tag in ["v1.1.0", "v1.0.9", "v1.2.0-rc1", "v2..0", "v02.0.0", "main"] {
             check(!Release.newer(tag, than: "1.1.0"), "reject \(tag)")

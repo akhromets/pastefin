@@ -100,9 +100,9 @@ final class Settings {
         get { d.stringArray(forKey: "ignoredBundleIDs") ?? Self.defaultIgnored }
         set { d.set(newValue, forKey: "ignoredBundleIDs") }
     }
-    var onboarded: Bool {
-        get { d.bool(forKey: "onboarded") }
-        set { d.set(newValue, forKey: "onboarded") }
+    var recordingConsent: Bool? {
+        get { d.object(forKey: "recordingConsentV2") as? Bool }
+        set { d.set(newValue, forKey: "recordingConsentV2") }
     }
     var historyHotKey: HotKeySpec {
         get { load("historyHotKey") ?? HotKeySpec(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey)) }

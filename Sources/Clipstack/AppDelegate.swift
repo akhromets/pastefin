@@ -128,7 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updater.start()
         monitor.start()
         registerHotKeys()
-        if !Settings.shared.onboarded { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.onboard() } }
+        DispatchQueue.main.async {
+            if Settings.shared.recordingConsent == nil { self.onboard() }
+        }
     }
 
     #if DEBUG
@@ -166,9 +168,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.monitor.tick()
             self?.panel.hotKeyPressed()
         }
+    #if !STORE
         hotKeyOK.queue = HotKeys.shared.register(id: HK.queue.rawValue, Settings.shared.queueHotKey) { [weak self] in
             self?.queue.toggle()
         }
+    #endif
         if !hotKeyOK.history || !hotKeyOK.queue {
             HUD.show("Couldn’t set the shortcut", detail: "Pick another one in Pastefin Settings", duration: 3)
         }
@@ -186,7 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Pastefin")
         button.imagePosition = .imageLeading
         button.title = queue.isActive ? " " + queue.statusText : ""
-        button.toolTip = monitor.isPaused ? "Pastefin: recording paused" : "Pastefin"
+        button.toolTip = monitor.isPaused ? "Pastefin: recording paused" : "Pastefin: recording clipboard history"
+        button.setAccessibilityLabel(button.toolTip)
     }
 
     /// The menu-bar menu stays short: history lives in its own window, everything else in Settings.
@@ -211,12 +216,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             menu.addItem(item("Cancel Queue (\(queue.remaining) left)", #selector(toggleQueue)))
         }
+    #if !STORE
         if !Paster.isTrusted && Settings.shared.autoPaste {
             menu.addItem(item("Enable Auto-Paste…", #selector(enableAccess)))
         }
 
+    #endif
         menu.addItem(.separator())
-        if monitor.isPaused {
+        if !monitor.consentGranted {
+            menu.addItem(item("Start Clipboard History…", #selector(onboard)))
+        } else if monitor.isPaused {
             var t = "Resume Recording"
             if let p = monitor.pausedUntil, p != .distantFuture {
                 let f = DateFormatter(); f.timeStyle = .short; f.dateStyle = .none
@@ -321,24 +330,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Onboarding
 
-    private func onboard() {
-        Settings.shared.onboarded = true
+    @objc private func onboard() {
+        guard !monitor.consentGranted else { return }
         NSApp.activate()
         let a = NSAlert()
-        a.messageText = "Your clipboard history is in the menu bar"
-        let shortcut = Settings.shared.historyHotKey.display
-        let automatic = Paster.isTrusted && Settings.shared.autoPaste
-        let step = automatic ? "Press Return to paste. Use ⌘V to paste again." : "Press Return to copy an item, then ⌘V to paste it."
-        a.informativeText = "Copy something, then press \(shortcut) to open history. \(step)\n\nHistory is encrypted on this Mac. Likely passwords are masked."
-        if Paster.isTrusted || !Settings.shared.autoPaste {
-            a.addButton(withTitle: "Get Started")
-            a.runModal()
-            return
+        a.messageText = "Save clipboard history on this Mac?"
+        a.informativeText = "Pastefin watches new copies from other apps, including text, images and file references. Copies can contain passwords. History is encrypted locally and images are scanned for text on this Mac.\n\nOpen history with \(Settings.shared.historyHotKey.display). Use the menu bar to pause recording or Settings → Privacy to exclude apps."
+        a.addButton(withTitle: "Start Clipboard History")
+        a.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        monitor.setConsent(a.runModal() == .alertFirstButtonReturn)
+        monitor.start()
+        updateStatusIcon()
+        if monitor.consentGranted && !monitor.isPaused {
+            HUD.show("Recording clipboard history", detail: "Open with \(Settings.shared.historyHotKey.display)")
         }
-        a.informativeText += "\n\nFor one-click pasting, allow Pastefin to send ⌘V using Accessibility."
-        a.addButton(withTitle: "Enable Auto-Paste")
-        a.addButton(withTitle: "Later")
-        if a.runModal() == .alertFirstButtonReturn { Paster.requestAccessibility() }
     }
 
     /// Menu-bar apps have no visible menu, but text fields still need ⌘A/⌘C/⌘V/⌘X/⌘Z.

@@ -29,9 +29,11 @@ final class PasteboardMonitor {
     private var fastTimer: Timer?
 
     private(set) var pausedUntil: Date? {
-        didSet { UserDefaults.standard.set(pausedUntil, forKey: "recordingPausedUntil") }
+        didSet { if pb == .general { UserDefaults.standard.set(pausedUntil, forKey: "recordingPausedUntil") } }
     }
+    private(set) var consentGranted: Bool
     var isPaused: Bool {
+        guard consentGranted else { return true }
         if let p = pausedUntil { return p > Date() }
         return false
     }
@@ -40,6 +42,7 @@ final class PasteboardMonitor {
     static let privateTypesBudget = 20 * 1024 * 1024
 
     init(store: HistoryStore, pasteboard: NSPasteboard = .general) {
+        consentGranted = pasteboard != .general || Settings.shared.recordingConsent == true
         pb = pasteboard
         self.store = store
         if pasteboard == .general, let until = UserDefaults.standard.object(forKey: "recordingPausedUntil") as? Date, until > Date() {
@@ -49,7 +52,16 @@ final class PasteboardMonitor {
         lastChange = pb.changeCount
     }
 
+    func setConsent(_ allowed: Bool) {
+        if pb == .general { Settings.shared.recordingConsent = allowed }
+        lastChange = pb.changeCount
+        consentGranted = allowed
+        if !allowed { breakSeries() }
+        NotificationCenter.default.post(name: .historyChanged, object: nil)
+    }
+
     func start() {
+        guard consentGranted, timer == nil else { return }
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)   // keeps running while menus are open
         timer = t
@@ -79,6 +91,7 @@ final class PasteboardMonitor {
     }
 
     func tick() {
+        guard consentGranted else { return }
         let count = pb.changeCount
         if let until = pausedUntil, until <= Date() {
             resume()

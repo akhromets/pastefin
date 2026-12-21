@@ -1,0 +1,22 @@
+name: macOS checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test direct build
+        run: |
+          swift build
+          .build/debug/Pastefin --selftest
+      - name: Test public GitHub build
+        run: ./build.sh --public
+      - name: Test Store build and verify sandbox entitlement
+        run: |
+          ./build.sh --store
+          codesign -d --entitlements :- build/store/Pastefin.app 2>/dev/null | plutil -extract com\\.apple\\.security\\.app-sandbox raw - | grep -qx true

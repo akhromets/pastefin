@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds Pastefin.app into ./build. Usage: ./build.sh [--install|--release]
+# Builds Pastefin.app into ./build. Usage: ./build.sh [--install|--release|--public|--store|--sandbox]
 #   --install  copies the app to ~/Applications and launches it.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -9,13 +9,35 @@ BUNDLE_ID=dev.local.clipstack
 
 VERSION=$(cat VERSION)
 [[ "$VERSION" =~ '^[0-9]+[.][0-9]+[.][0-9]+$' ]] || exit 1
-mkdir -p .signing
-chmod 700 .signing
-UPDATE_KEY=$(umask 077; swift tools/sign-update.swift)
-
-flags=(-c release)
-if [[ "${1:-}" == "--release" ]]; then
-  flags+=(--arch arm64 --arch x86_64)
+if [[ "${1:-}" == "--store" ]]; then
+  APP=build/store/Pastefin.app
+  BUNDLE_ID=com.akhromets.Pastefin.StorePreview
+  UPDATE_KEY=""
+  flags=(-c release --scratch-path build/store-work -Xswiftc -DSTORE)
+elif [[ "${1:-}" == "--sandbox" ]]; then
+  APP=build/PastefinLab.app
+  BUNDLE_ID=com.akhromets.Pastefin.SandboxLab
+  UPDATE_KEY=""
+  flags=(-c debug --scratch-path build/lab -Xswiftc -DSTORE -Xswiftc -DSANDBOX_PROBE)
+elif [[ "${1:-}" == "--public" ]]; then
+  APP=build/public/Pastefin.app
+  UPDATE_KEY=$(cat tools/update-public-key.txt)
+  flags=(-c release --scratch-path build/public-work -Xswiftc -DPUBLIC_RELEASE)
+else
+  mkdir -p .signing
+  chmod 700 .signing
+  flags=(-c release)
+  if [[ "${1:-}" == "--release" ]]; then
+    flags+=(--arch arm64 --arch x86_64)
+    if [[ "${PASTEFIN_PUBLIC:-0}" == 1 ]]; then
+      [[ -f .signing/update.key ]] || { echo "Missing release key"; exit 1; }
+      flags+=(-Xswiftc -DPUBLIC_RELEASE)
+    fi
+  fi
+  UPDATE_KEY=$(umask 077; swift tools/sign-update.swift)
+  if [[ "${PASTEFIN_PUBLIC:-0}" == 1 && "$UPDATE_KEY" != "$(cat tools/update-public-key.txt)" ]]; then
+    echo "Release key mismatch"; exit 1
+  fi
 fi
 swift build "${flags[@]}"
 binary="$(swift build "${flags[@]}" --show-bin-path)/Pastefin"
@@ -36,6 +58,7 @@ if [[ ! -f build/AppIcon.icns || tools/make-icon.swift -nt build/AppIcon.icns ]]
   iconutil -c icns build/AppIcon.iconset -o build/AppIcon.icns
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp PRIVACY.md "$APP/Contents/Resources/PRIVACY.md"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -59,12 +82,33 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+if [[ "${1:-}" == "--sandbox" || "${1:-}" == "--store" ]]; then
+  codesign --force --sign - --entitlements tools/Sandbox.entitlements "$APP"
+  codesign --verify --strict --deep "$APP"
+  echo "Built $APP"
+  exit 0
+fi
+if [[ "${1:-}" == "--public" ]]; then
+  codesign --force --sign - "$APP"
+  codesign --verify --strict --deep "$APP"
+  echo "Built $APP for local testing only"
+  exit 0
+fi
+
 # Stable local signature: a self-signed certificate kept in its own keychain in .signing/
 # (your login keychain is not touched). The app's identity then stays the same across rebuilds,
 # so the Accessibility permission survives updates. Falls back to ad-hoc if anything fails.
 SIGN_DIR="$PWD/.signing"
 KC="$SIGN_DIR/clipstack.keychain-db"
-KC_PW="clipstack-local"
+KC_PASS_FILE="$SIGN_DIR/local-password"
+if [[ ! -f "$KC" && ! -f "$KC_PASS_FILE" ]]; then
+  (umask 077; openssl rand -hex 32 > "$KC_PASS_FILE")
+fi
+if [[ ! -s "$KC_PASS_FILE" ]]; then
+  echo "Existing signing keychain needs migration. See docs/RELEASING.md."
+  exit 1
+fi
+KC_PW=$(cat "$KC_PASS_FILE")
 CERT_NAME="Clipstack Local Signing"
 
 make_identity() {

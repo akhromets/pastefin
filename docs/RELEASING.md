@@ -1,4 +1,10 @@
-# Private releases
+# Release channels
+
+The default release command retains the private GitHub CLI updater. For public-channel packaging use `PASTEFIN_PUBLIC=1 ./tools/release.sh` with the original signing checkout. The release public key must match `tools/update-public-key.txt`. The public client uses the first 100 GitHub releases, excluding drafts and prereleases. Check [publication readiness](OPEN_SOURCE.md) before publishing. The Store preview and sandbox lab have separate identities and never use this updater.
+
+New signing checkouts generate a random password in `.signing/local-password`. For an older keychain, supply its current password in that file with mode 0600 and no extra lines. Rotate the old shared password in Keychain Access and update the file together. Never remove an existing keychain as a migration shortcut.
+
+## Private updates
 
 Pastefin uses stable GitHub Releases in `akhromets/pastefin`. A commit or tag alone does not trigger an update. Checks look at the most recent 100 published stable releases and select the highest newer `vMAJOR.MINOR.PATCH` tag.
 

@@ -325,8 +325,10 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
                "macwindow.on.rectangle", #selector(toggleKeeping), key: "k")
         option("Open a Small Window…", "Choose up to 9 items to reuse above other windows.",
                "rectangle.on.rectangle", #selector(chooseFloating))
+    #if !STORE
         option("Paste in Order…", Paster.isTrusted ? (automatic ? "Paste the first item now, then press ⌘V for each next item." : "Choose the order, then press ⌘V for each item.") : "Choose a sequence. Requires Accessibility access.",
                "list.number", #selector(togglePicking), key: "l")
+    #endif
         return menu
     }
 
@@ -409,11 +411,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         precondition(previewing && !previewBox.isHidden && panel.frame.width == 860)
         previewButton.performClick(nil)
         precondition(!previewing && previewBox.isHidden && panel.frame.width == 540)
+        #if !STORE
         togglePicking()
         for row in [7,6,8] where rows.indices.contains(row) { pick(rows[row]) }
         if rows.indices.contains(8) { table.selectRowIndexes([8], byExtendingSelection: false) }
         shot("-multi")
         togglePicking()
+        #endif
         togglePreview()
         table.scrollRowToVisible(0)
         shot("-preview")
@@ -730,7 +734,13 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
             if goal == .floating && shift { floatSelection() }
             else if picking && !shift {
                 if let item = selectedItems.first { pick(item) }
-            } else if shift { pasteSeries() } else { pasteSelected(invertPlain: opt) }
+            } else if shift {
+                #if STORE
+                return false
+                #else
+                pasteSeries()
+                #endif
+            } else { pasteSelected(invertPlain: opt) }
             return true
         case kVK_DownArrow: moveSelection(1, extend: shift); return true
         case kVK_UpArrow: moveSelection(-1, extend: shift); return true
@@ -746,6 +756,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
         if let n = digits.firstIndex(of: Int(e.keyCode)) {
             if shift {
+                #if STORE
+                return false
+                #else
                 guard let clips = store.trail.last(n + 1, in: store.items) else {
                     HUD.show("Not enough recent copies", detail: "Copy \(n + 1) items without gaps")
                     return true
@@ -757,6 +770,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
                 } else {
                     reviewMenu(clips).popUp(positioning: nil, at: .zero, in: search)
                 }
+                #endif
             } else if picking {
                 if rows.indices.contains(n) { pick(rows[n]) }
             } else {
@@ -767,7 +781,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
         switch Int(e.keyCode) {
         case kVK_ANSI_F: panel.makeFirstResponder(search); search.currentEditor()?.selectAll(nil); return true
         case kVK_ANSI_K: toggleKeeping(); return true
+        #if !STORE
         case kVK_ANSI_L: togglePicking(); return true
+        #endif
         case kVK_ANSI_D:
             if shift { floatRecent() } else { floatSelection() }
             return true
@@ -960,9 +976,11 @@ final class PanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, 
                     #selector(pasteAltAction), key: "\r", mods: .option, symbol: "textformat")
         }
         _ = add("Keep Last Four on Screen", #selector(floatRecent), key: "d", mods: [.command, .shift])
+        #if !STORE
         _ = add("Recent Copies in Order…", #selector(recentMenu))
         let n = seriesForSelection.count
         if goal != .floating && n > 1 { _ = add("Paste in Order (\(n)) — then ⌘V for each next", #selector(seriesAction), key: "\r", mods: .shift, symbol: "list.number") }
+        #endif
         if single, it.isTextual, it.textLength < 200_000 {
             let ts = Transform.applicable(to: store.fullText(it))
             if !ts.isEmpty {
