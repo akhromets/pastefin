@@ -16,6 +16,8 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var cover: NSStackView!
     private var original = ""
     private var warned = false
+    /// Goes back to where the editor was opened from, unless you have moved on to another window.
+    private var goBack: (() -> Void)?
     private var hidden: Bool { !cover.isHidden }
     private var dirty: Bool { item != nil && !hidden && textView.string != original }
 
@@ -34,16 +36,18 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         build()
     }
 
-    func edit(_ item: ClipItem, revealed: Bool = false) {
+    func edit(_ item: ClipItem, revealed: Bool = false, goBack: (() -> Void)? = nil) {
         if dirty {
             // Another item must not replace text you haven't saved.
             if self.item !== item { warn("Save or discard this text first.") }
             panel.makeKeyAndOrderFront(nil)
+            self.goBack = goBack
             return
         }
         prepare(item, hidden: item.isSecret && !revealed)
         panel.center()
         panel.makeKeyAndOrderFront(nil)
+        self.goBack = goBack
         panel.makeFirstResponder(textView)
     }
 
@@ -71,8 +75,9 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func save() {
         guard !hidden, let current = item, store.updateText(current, textView.string) else { return }
+        // Back in history the card itself shows the new text.
+        if goBack == nil { HUD.show("Saved") } else { Speech.say("Saved") }
         finish()
-        HUD.show("Saved")
     }
 
     @objc private func cancel() {
@@ -89,8 +94,13 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         original = ""
         textView.string = ""
         textView.undoManager?.removeAllActions()
+        let back = goBack
+        goBack = nil
         panel.orderOut(nil)
+        back?()
     }
+
+    func windowDidResignKey(_ notification: Notification) { goBack = nil }
 
     /// The first Esc only warns when there is something to lose.
     private func mayDiscard() -> Bool {
@@ -119,7 +129,10 @@ final class EditorController: NSObject, NSWindowDelegate, NSTextViewDelegate {
         textView.string += "!"
         cancel()
         precondition(item === secret && textView.string == text + "!" && cancelBtn.title == "Discard", "the first Esc keeps your text")
+        var returned = 0
+        goBack = { returned += 1 }
         cancel()
+        precondition(returned == 1 && goBack == nil, "Esc goes back to history, once")
         precondition(item == nil && textView.string.isEmpty && store.fullText(secret) == text, "the second one discards it")
     }
     #endif

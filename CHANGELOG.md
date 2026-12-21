@@ -6,6 +6,7 @@
 - **Undo Delete** lasts five minutes and survives closing history. Before, it was six seconds.
 - The preview shows the full text instead of the first 20,000 characters.
 - Clicking elsewhere keeps a name you typed. The editor warns before it drops unsaved changes.
+- Closing the editor returns to the same card and search in history instead of closing everything.
 - The editor keeps a hidden item covered until you choose **Show and Edit**.
 - The first-launch window says when unused items expire and turns on **Open at login** unless you clear it.
 - An empty history window has a button to start, resume or allow recording.

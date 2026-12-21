@@ -137,20 +137,34 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         if renaming == nil { move(1) }
     }
 
-    func show(takeFocus: Bool = true) {
-        search.stringValue = ""
+    /// What you were looking at, to come back to it from the editor.
+    private struct Place { let query: String, pinnedOnly: Bool, previewing: Bool, item: ClipItem?, picks: [ClipItem] }
+    private var place: Place {
+        Place(query: search.stringValue, pinnedOnly: pinnedOnly, previewing: previewing, item: current, picks: picks)
+    }
+
+    func show(takeFocus: Bool = true) { show(at: nil, takeFocus: takeFocus) }
+
+    private func show(at place: Place?, takeFocus: Bool = true) {
+        search.stringValue = place?.query ?? ""
         renaming = nil
-        pinnedOnly = false
+        pinnedOnly = place?.pinnedOnly ?? false
         previewing = false
         revealedID = nil
         numbers = false
         typedSinceDelete = false
-        picks = []
+        picks = place?.picks ?? []
         let screen = Self.screenOfFrontWindow() ?? NSScreen.screens.first {
             NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
         } ?? NSScreen.main
         if let frame = screen?.visibleFrame { available = frame }
         reload(keep: false)
+        if let place, let i = rows.firstIndex(where: { $0 === place.item }) {
+            index = i
+            previewing = place.previewing
+            layout()
+            revealSelection()
+        }
         if takeFocus {
             paster.target = PasteTarget.current
             panel.makeKeyAndOrderFront(nil)
@@ -578,9 +592,9 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
 
     @objc private func editAction() {
         guard let item = current, item.isTextual else { return }
-        let revealed = revealedID == item.id
+        let revealed = revealedID == item.id, from = place
         close()
-        editor.edit(item, revealed: revealed)
+        editor.edit(item, revealed: revealed) { [weak self] in self?.show(at: from) }
     }
 
     @objc private func pinAction() {
@@ -984,6 +998,15 @@ final class PanelController: NSObject, NSWindowDelegate, NSSearchFieldDelegate {
         precondition(!undo.isHidden, "Undo outlives the window")
         key(kVK_ANSI_Z, .command)
         precondition(store.pins.count == pinned && current === pin && undo.isHidden)
+
+        type("cover")
+        key(kVK_DownArrow, [])
+        let from = place, edited = current
+        close()
+        show(at: from, takeFocus: false)
+        precondition(search.stringValue == "cover" && index == 1 && current === edited, "the editor returns to the same card and search")
+        type("")
+        move(rows.firstIndex { $0 === pin }!)
 
         renameAction()
         search.stringValue = "Kept name"

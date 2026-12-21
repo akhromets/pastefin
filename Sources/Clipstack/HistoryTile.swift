@@ -88,7 +88,7 @@ final class HistoryTile: DraggableClipButton {
             image.draw(in: NSRect(x: box.midX - width/2, y: box.midY - height/2, width: width, height: height),
                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
-        let detail = rank.map { "#\($0)" } ?? (!shortcut.isEmpty ? shortcut : selected ? hint : "")
+        let detail = rank.map { "Selected #\($0)" } ?? (!shortcut.isEmpty ? shortcut : selected ? hint : "")
         let small = NSFont.systemFont(ofSize: 12, weight: .medium)
         let source = clip.sourceName ?? clip.kindLabel
         if let icon = sourceIcon { drawImage(icon, NSRect(x: 13, y: 11, width: 28, height: 28)) }

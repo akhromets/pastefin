@@ -26,7 +26,7 @@ Choose **Keep Last Four on Screen** in the menu bar, or press **⇧⌘D** in his
 
 Drag the header to move it. Click a card to paste into the active window, or drag it onto a compatible field. A card with several files carries all of them. Without automatic paste, click to copy and press **⌘V** to insert. New copies do not reshuffle the cards. A click ends **Paste in Order** if it is running.
 
-**⌘-click** to select cards in any order. **Shift-click** selects a range. From the keyboard, **⌘S** selects or deselects the current card, and **⇧** with an arrow key extends the selection. The numbers stay while you search, so you can collect items from several searches. The button on the right shows how many are selected. **Esc** cancels.
+**⌘-click** to select cards in any order. **Shift-click** selects a range. From the keyboard, **⌘S** selects or deselects the current card (it does not pin or save it), and **⇧** with an arrow key extends the selection. The numbers stay while you search, so you can collect items from several searches. The button on the right shows how many are selected. **Esc** cancels.
 
 Use **⌘D** to keep the selection on screen. For text, **Return** combines the numbered cards with line breaks.
 
@@ -52,7 +52,7 @@ The optional disk limit removes the oldest unpinned entries first. Lowering any 
 
 ## Edit text
 
-**Edit Text…** (**⌘E**) opens a small editor, handy for pinned snippets. Save with **⌘S**. If you press **Esc** with unsaved changes, Pastefin warns you first. A hidden item stays covered until you choose **Show and Edit**. If the text now matches another item, the two become one and keep the pin and name.
+**Edit Text…** (**⌘E**) opens a small editor, handy for pinned snippets. Save with **⌘S**. Saving or pressing **Esc** takes you back to the same place in history. If you press **Esc** with unsaved changes, Pastefin warns you first. A hidden item stays covered until you choose **Show and Edit**. If the text now matches another item, the two become one and keep the pin and name.
 
 ## Your clipboard stays yours
 
